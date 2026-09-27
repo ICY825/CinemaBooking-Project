@@ -126,17 +126,19 @@
   }]);
 
   // Turns API error responses into a Vietnamese message for the user.
+  // Every API error has the shape {error: {code, message, details?}, request_id} (docs/SPEC.md 3.2);
+  // for VALIDATION_ERROR, details is a list of {location, message, type, context?}.
   app.factory('ApiError', function () {
     var LABELS = {
       email: 'Email', password: 'Mật khẩu', new_password: 'Mật khẩu mới', current_password: 'Mật khẩu hiện tại',
       full_name: 'Họ tên', phone: 'Số điện thoại', role: 'Vai trò', cinema_id: 'Rạp'
     };
 
-    function validationMessage(error) {
-      var field = error.loc[error.loc.length - 1];
+    function validationMessage(item) {
+      var field = item.location[item.location.length - 1];
       var label = LABELS[field] || field;
-      var ctx = error.ctx || {};
-      switch (error.type) {
+      var ctx = item.context || {};
+      switch (item.type) {
         case 'missing': return 'Vui lòng nhập ' + label.toLowerCase();
         case 'string_too_short': return label + ' phải có ít nhất ' + ctx.min_length + ' ký tự';
         case 'string_too_long': return label + ' tối đa ' + ctx.max_length + ' ký tự';
@@ -144,20 +146,27 @@
           return field === 'phone' ? 'Số điện thoại không hợp lệ (9–15 chữ số)' : label + ' không hợp lệ';
       }
       if (field === 'email') return 'Email không hợp lệ';
-      return error.msg.replace(/^Value error, /, '');
+      return item.message.replace(/^Value error, /, '');
+    }
+
+    function errorOf(res) {
+      return (res && res.data && res.data.error) || null;
     }
 
     return {
       message: function (res) {
         if (!res || res.status <= 0) return 'Không kết nối được máy chủ. Vui lòng thử lại.';
-        var detail = res.data && res.data.detail;
-        if (detail && detail.message) return detail.message;
-        if (angular.isArray(detail) && detail.length) return validationMessage(detail[0]);
+        var error = errorOf(res);
+        if (error && error.code === 'VALIDATION_ERROR' && angular.isArray(error.details) && error.details.length) {
+          return validationMessage(error.details[0]);
+        }
+        if (error && error.message) return error.message;
         if (res.status === 403) return 'Bạn không có quyền thực hiện thao tác này';
         return 'Đã có lỗi xảy ra (mã ' + res.status + ')';
       },
       code: function (res) {
-        return res && res.data && res.data.detail && res.data.detail.code;
+        var error = errorOf(res);
+        return error && error.code;
       }
     };
   });

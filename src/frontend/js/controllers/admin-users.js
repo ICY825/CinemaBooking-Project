@@ -7,7 +7,7 @@
       var vm = this;
       vm.roleLabels = ROLE_LABELS;
       vm.roles = ['customer', 'staff', 'admin'];
-      vm.filters = { q: '', role: '', page: 1, size: 10 };
+      vm.filters = { q: '', role: '', page: 1, page_size: 10 };
       vm.cinemas = [];
 
       Cinemas.list().then(function (cinemas) { vm.cinemas = cinemas; });
@@ -18,7 +18,7 @@
           q: vm.filters.q || undefined,
           role: vm.filters.role || undefined,
           page: vm.filters.page,
-          size: vm.filters.size
+          page_size: vm.filters.page_size
         };
         $http.get(API + '/users', { params: params }).then(function (res) {
           vm.data = res.data;
@@ -35,7 +35,7 @@
       };
 
       vm.pageCount = function () {
-        return vm.data ? Math.max(1, Math.ceil(vm.data.total / vm.filters.size)) : 1;
+        return vm.data ? Math.max(1, Math.ceil(vm.data.total / vm.filters.page_size)) : 1;
       };
 
       vm.goTo = function (page) {

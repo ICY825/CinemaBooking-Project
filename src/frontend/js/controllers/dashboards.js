@@ -26,9 +26,9 @@
       vm.roleLabels = ROLE_LABELS;
       vm.counts = {};
 
-      // One cheap request per role: size=1, only `total` is used.
+      // One cheap request per role: page_size=1, only `total` is used.
       ['customer', 'staff', 'admin'].forEach(function (role) {
-        $http.get(API + '/users', { params: { role: role, size: 1 } }).then(function (res) {
+        $http.get(API + '/users', { params: { role: role, page_size: 1 } }).then(function (res) {
           vm.counts[role] = res.data.total;
         });
       });
