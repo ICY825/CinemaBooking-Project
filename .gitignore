@@ -1,7 +1,38 @@
-.venv/
+# Python
 __pycache__/
-*.pyc
+.ruff_cache/
+*.py[cod]
+*.egg-info/
 .pytest_cache/
-*.db
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Virtual environment
+.venv/
+venv/
+
+# Environment
 .env
+src/backend/.env
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Database
+*.db
+
+# Excel mở dở (file khoá tạm của Office)
 ~$*.xlsx
+
+# Postman: collection và kết quả chạy giữ trên máy từng người
+postman/
