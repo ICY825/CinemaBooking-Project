@@ -1,19 +1,22 @@
 # Cinema Booking
 
 Hệ thống quản lý rạp chiếu phim: phim, suất chiếu, sơ đồ ghế, đặt vé, vé QR, hoá đơn, báo cáo.
-Backend dùng **Python + FastAPI**. Kế hoạch và thiết kế nằm trong [PLAN.md](PLAN.md); tiến độ theo dõi trong `Cinema_Booking_Master_Plan.xlsx`.
+Backend dùng **Python + FastAPI**, kiến trúc modular monolith với micro ORM (xem [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+Kế hoạch và thiết kế nằm trong [docs/PLAN.md](docs/PLAN.md); tiến độ theo dõi trong `docs/Cinema_Booking_Master_Plan.xlsx`.
 
-## Chạy bằng Docker (Postgres + Redis + MailHog + web)
+## Chạy bằng Docker (Postgres + Redis + MailHog + Nginx)
 
 ```bash
-cp .env.example .env        # rồi đổi JWT_SECRET
+cp .env.example .env        # rồi đổi JWT_SECRET_KEY
 docker compose up -d --build
 ```
+
+`api` tự chạy migration và seed dữ liệu mẫu khi khởi động — không cần lệnh nào thêm.
 
 | Địa chỉ | Dùng để |
 |---|---|
 | http://localhost:8080 | Giao diện web (AngularJS) |
-| http://localhost:8000/docs | Swagger: thử trực tiếp từng API (bấm **Authorize**, dán `access_token`) |
+| http://localhost:8080/docs | Swagger: thử trực tiếp từng API (bấm **Authorize**, dán `access_token`) |
 | http://localhost:8025 | MailHog: xem email đặt lại mật khẩu |
 
 Tài khoản demo (tự seed khi khởi động), mật khẩu `Cinema@123`:
@@ -21,42 +24,81 @@ Tài khoản demo (tự seed khi khởi động), mật khẩu `Cinema@123`:
 Trang đăng nhập có sẵn nút điền nhanh các tài khoản này.
 
 Xoá sạch dữ liệu và seed lại: `docker compose down -v && docker compose up -d --build`.
+Có `make` thì dùng `make up` / `make reseed` / `make logs` (xem `make help` cho danh sách đầy đủ).
 
 ## Chạy local (SQLite, không cần Docker)
 
 ```bash
-cd backend
+cd src/backend
 python -m venv .venv
 .venv/Scripts/activate          # Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
+cp .env.example .env            # RATE_LIMIT_ENABLED=false vì không có Redis
 alembic upgrade head
-python -m app.seed
+python scripts/seed.py
 uvicorn app.main:app --reload
 ```
 
 ## Test
 
 ```bash
-cd backend
-python -m pytest -q
+cd src/backend
+pytest                                              # SQLite in-memory, không cần DB ngoài
+TEST_DATABASE_URL=postgresql+psycopg://... pytest   # cùng bộ test, chạy trên Postgres thật
+pytest --cov=app --cov-report=term-missing          # kèm coverage
+ruff check . && ruff format --check . && mypy app   # lint + type check
 ```
 
 ## Migration
 
-Mỗi lần sửa model trong `backend/app/models/`, tạo migration mới:
+Mỗi lần sửa model trong `src/backend/app/modules/<module>/models.py`:
 
 ```bash
+cd src/backend
 alembic revision --autogenerate -m "mo ta thay doi"
 alembic upgrade head
 ```
 
+`app/models.py` gom import mọi model cho Alembic — thêm bảng mới thì thêm import vào đó, nếu không autogenerate sẽ bỏ sót.
+
+## Cấu trúc thư mục
+
+```text
+.
+├── docker-compose.yml          # postgres, redis, api, nginx, mailhog
+├── Makefile
+├── .env.example                # cấu hình compose (cổng, JWT_SECRET_KEY)
+├── infrastructure/nginx/       # reverse proxy
+├── docs/                       # PRD, SPEC, ERD, USE_CASES, ARCHITECTURE, PLAN
+└── src/
+    ├── frontend/                # AngularJS 1.8, không cần bước build
+    │   └── prototype/           # sơ đồ ghế demo độc lập, chưa nối API
+    └── backend/
+        ├── app/
+        │   ├── main.py          # create_app(): middleware, router, /health, /ready
+        │   ├── dependencies.py  # get_current_user, require_permission
+        │   ├── core/            # config, database, security (JWT/bcrypt), exceptions,
+        │   │                    # constants, permissions (vai trò → quyền), logging
+        │   ├── common/          # db.py (micro ORM), mixins, enums, schemas, utils
+        │   ├── middleware/      # request id, envelope lỗi, audit log, rate limit
+        │   ├── integrations/    # adapter SMTP (thanh toán, PDF: sau)
+        │   └── modules/         # mỗi domain: models, schemas, repository, service,
+        │                        # router, permissions, exceptions
+        ├── migrations/          # Alembic
+        ├── scripts/             # seed.py, create_admin.py
+        └── tests/{unit,integration}/
+```
+
 ## Tài liệu
 
-- [PLAN.md](PLAN.md): kế hoạch, thiết kế kỹ thuật, lịch 9 tuần
-- [docs/01-dac-ta-yeu-cau.md](docs/01-dac-ta-yeu-cau.md): đặc tả yêu cầu, quy tắc nghiệp vụ, NFR
-- [docs/02-use-case.md](docs/02-use-case.md): sơ đồ và đặc tả use case
-- [docs/03-erd.md](docs/03-erd.md): ERD
-- [docs/04-sequence-dat-ve.md](docs/04-sequence-dat-ve.md): sequence diagram luồng đặt vé → thanh toán → check-in
+| Tài liệu | Nội dung |
+| --- | --- |
+| [PRD](docs/PRD.md) | Phạm vi, vai trò, yêu cầu chức năng và phi chức năng, tiêu chí bàn giao |
+| [SPEC](docs/SPEC.md) | Hành vi API, mã lỗi, transaction, thuật toán giữ ghế/định giá/vé QR |
+| [ERD](docs/ERD.md) | Bảng, ràng buộc, module sở hữu dữ liệu |
+| [USE_CASES](docs/USE_CASES.md) | Sơ đồ và đặc tả use case |
+| [ARCHITECTURE](docs/ARCHITECTURE.md) | Kiến trúc C4, ADR, runtime view, rủi ro |
+| [PLAN](docs/PLAN.md) | Kế hoạch theo tuần, nhật ký thực hiện |
 
 Sơ đồ viết bằng Mermaid: xem được trên GitHub/GitLab, hoặc trong VS Code với extension *Markdown Preview Mermaid Support*.
 
@@ -65,6 +107,7 @@ Sơ đồ viết bằng Mermaid: xem được trên GitHub/GitLab, hoặc trong 
 | Task | Nội dung | Trạng thái |
 |---|---|---|
 | 1.1 | Đặc tả, use case, ERD, sequence diagram | Xong |
-| 1.2 | Schema + migration 16 bảng | Xong |
-| 1.3 | Auth JWT access/refresh, logout thu hồi token, quên/đặt lại mật khẩu, RBAC 3 vai trò, `row_version`, audit log | Xong, 15 test backend |
+| 1.2 | Schema + migration | Xong |
+| 1.3 | Auth JWT access/refresh, logout thu hồi token, quên/đặt lại mật khẩu, RBAC 3 vai trò, `row_version`, audit log + tra cứu | Xong, 41 test backend |
 | 1.4 | UI: đăng nhập, đăng ký, quên/đặt lại mật khẩu, hồ sơ, đổi mật khẩu, quản lý tài khoản, layout 3 vai trò | Xong, E2E 18 bước |
+| 1.5 | Tái cấu trúc backend theo modular monolith + micro ORM (`app/common/db.py`), envelope lỗi thống nhất, request id, rate limit, CI | Xong |

@@ -41,7 +41,7 @@ Tiến độ (trạng thái, % hoàn thành) vẫn cập nhật trong file Excel
 | Cache | **Redis 7** | Pub/sub trạng thái ghế, rate limit, cache dashboard |
 | Job nền | **Celery + Redis** (worker + beat) | Nhả ghế hết hạn, gửi email, render PDF |
 | QuestPDF | **ReportLab** + `qrcode` | Vé, hoá đơn, báo cáo |
-| HTML/CSS/JS (AngularJS) | **AngularJS 1.8** (file local trong `frontend/vendor/`) + nginx | Tận dụng giao diện sơ đồ ghế trong `index.html` |
+| HTML/CSS/JS (AngularJS) | **AngularJS 1.8** (file local trong `src/frontend/vendor/`) + nginx | Tận dụng giao diện sơ đồ ghế trong `src/frontend/prototype/seat-map.html` |
 | Mail | **MailHog** | Xem mail tại http://localhost:8025 |
 | Test | pytest + httpx `TestClient`, **k6** (load), Playwright (E2E) | |
 | Triển khai | **Docker Compose**: api, worker, beat, db, redis, mailhog, web | |
@@ -53,25 +53,31 @@ Tiến độ (trạng thái, % hoàn thành) vẫn cập nhật trong file Excel
 ```
 CinemaBooking/
 ├─ docker-compose.yml
+├─ Makefile
 ├─ .env.example
-├─ backend/
-│  ├─ app/
-│  │  ├─ main.py              # tạo FastAPI app, CORS, router
-│  │  ├─ core/                # config, security (JWT, bcrypt), deps (auth, RBAC)
-│  │  ├─ db/                  # Base, session, mixin (timestamp, row_version, soft delete)
-│  │  ├─ models/              # ORM: user, cinema, movie, showtime, booking, audit
-│  │  ├─ schemas/             # Pydantic request/response
-│  │  ├─ api/v1/              # router theo module
-│  │  ├─ services/            # nghiệp vụ: audit, mailer, pricing, seat_hold, payment...
-│  │  ├─ workers/             # Celery tasks (Sprint 1 tuần 3 trở đi)
-│  │  └─ seed.py
-│  ├─ alembic/                # migration
-│  └─ tests/
-├─ frontend/                  # AngularJS SPA (public / staff / admin)
-└─ loadtest/                  # kịch bản k6
+├─ infrastructure/nginx/      # reverse proxy
+├─ docs/                      # PRD, SPEC, ERD, USE_CASES, ARCHITECTURE, PLAN
+└─ src/
+   ├─ frontend/                # AngularJS SPA (public / staff / admin), không cần build
+   │  └─ prototype/            # sơ đồ ghế demo độc lập, chưa nối API
+   └─ backend/
+      ├─ app/
+      │  ├─ main.py            # create_app(): middleware, router, /health, /ready
+      │  ├─ dependencies.py    # get_current_user, require_permission
+      │  ├─ core/              # config, database, security (JWT/bcrypt), exceptions,
+      │  │                     # constants, permissions (vai trò → quyền), logging
+      │  ├─ common/            # db.py (micro ORM kiểu Dapper), mixins, enums, schemas, utils
+      │  ├─ middleware/        # request id, envelope lỗi, audit log, rate limit
+      │  ├─ integrations/      # adapter SMTP (thanh toán, PDF: sau)
+      │  ├─ workers/           # Celery tasks (từ tuần 3, task 3.4)
+      │  └─ modules/<domain>/  # models, schemas, repository, service, router,
+      │                        # permissions, exceptions — mỗi bảng một module sở hữu
+      ├─ migrations/           # Alembic
+      ├─ scripts/              # seed.py, create_admin.py
+      └─ tests/{unit,integration}/
 ```
 
-Nguyên tắc: router chỉ nhận/trả dữ liệu và kiểm quyền; nghiệp vụ nằm trong `services/`, để dùng lại được cho API online, POS và Celery.
+Nguyên tắc: router chỉ nhận/trả dữ liệu và kiểm quyền; nghiệp vụ nằm trong `service.py`; mọi SQL trên một bảng chỉ nằm trong `repository.py` của module sở hữu bảng đó (chi tiết ở ARCHITECTURE mục 5.3 và ADR-001, ADR-003).
 
 ---
 
@@ -203,7 +209,7 @@ Vượt ngưỡng thì trả `429` kèm header `Retry-After`.
 | 8 | 09–11/11 | 8.1–8.3 | Rà soát bảo mật, load test k6, E2E |
 | 9 | 12–20/11 | 9.1–9.3 | CI/CD, deploy demo, tài liệu + Postman, video demo → **M3** |
 
-**Trạng thái hiện tại (25/09):** tuần 1 đã xong (1.1–1.4). Xem `README.md` để chạy, `docs/` cho tài liệu 1.1.
+**Trạng thái hiện tại (28/09):** tuần 1 đã xong (1.1–1.5, xem mục 9 bên dưới cho phần 1.5). Xem `README.md` để chạy, `docs/` cho tài liệu.
 
 ---
 
@@ -223,3 +229,32 @@ Vượt ngưỡng thì trả `429` kèm header `Retry-After`.
 | Sandbox cổng thanh toán không ổn định khi demo | Provider `mock` bật bằng biến môi trường |
 | Test đồng thời trên SQLite không phản ánh đúng thực tế | Test 4.4 và k6 bắt buộc chạy trên Postgres trong docker |
 | Lệch múi giờ giữa server và suất chiếu | Lưu UTC; hiển thị theo `Asia/Ho_Chi_Minh` |
+
+---
+
+## 10. Nhật ký thực hiện
+
+### Task 1.5 — Tái cấu trúc backend theo modular monolith + micro ORM (hoàn thành 28/09/2026)
+
+Mục tiêu: bám theo cấu trúc một repo tham khảo (FastAPI modular monolith, micro ORM kiểu Dapper), để dễ mở rộng khi vào tuần 2 trở đi (mỗi domain thêm một `app/modules/<domain>/`).
+
+**Đã làm:**
+- Chuyển layout sang `src/backend/`, `src/frontend/`, `infrastructure/nginx/`, gom tài liệu đặt tên chuẩn (`PRD.md`, `SPEC.md`, `ERD.md`, `USE_CASES.md`, `ARCHITECTURE.md`) trong `docs/`.
+- Tách `app/models/`, `app/api/v1/`, `app/schemas/`, `app/services/` thành `app/modules/<domain>/{models,schemas,repository,service,router,permissions,exceptions}.py` cho `auth`, `users`, `audit_logs`, `cinemas`; các module chưa có API (`movies`, `showtimes`, `bookings`, `payments`, `invoices`) mới có `models.py` và docstring ghi rõ bảng sở hữu + task sẽ triển khai.
+- Thêm **micro ORM** `app/common/db.py`: SQL viết tay qua `text()` + tham số bind, map sang dataclass bất biến, ép kiểu theo driver (SQLite trả int/str, Postgres trả đúng kiểu), `update_versioned` cho khoá lạc quan, `order_by`/`where` với allowlist cột. Vẫn dùng `Session`/transaction của SQLAlchemy nên không đổi stack.
+- Envelope lỗi thống nhất `{"error": {"code","message","details"?}, "request_id"}` (đổi từ `{"detail": {...}}` cũ), middleware `RequestIDMiddleware` (`X-Request-ID`), `AuditMiddleware` (log truy cập không có body), `RateLimitMiddleware` (Redis, cửa sổ cố định, fail-closed cho route nhạy cảm).
+- Bảng quyền theo vai trò `app/core/permissions.py` + `require_permission`; thêm API `GET /audit-logs` (admin, lọc theo actor/action/entity).
+- Cột mới `audit_logs.request_id` (migration `0002`), nối một dòng audit với đúng dòng log.
+- pyproject.toml (ruff + mypy + pytest + coverage), pin phiên bản trong `requirements.txt`/`requirements-dev.txt`, `Makefile`, `.github/workflows/ci.yaml` (lint → test SQLite+Postgres → migration check → smoke Compose).
+- Cập nhật `docker-compose.yml` (service đổi tên theo chuẩn `cinema-booking-*`, api tự `alembic upgrade head` + seed khi start), `infrastructure/nginx/nginx.conf`.
+- Frontend: `ApiError` đọc envelope lỗi mới; `admin-users.js`/`dashboards.js` đổi tham số phân trang `size` → `page_size`.
+- Viết lại test cũ theo envelope mới, thêm `tests/unit/test_micro_orm.py`, `tests/unit/test_middleware.py`, `tests/integration/test_audit_logs.py`, `tests/integration/test_catalog.py`. **41/41 test pass**, coverage 94%, ruff/mypy sạch, `alembic check` không lệch model.
+- Đã build và chạy thử toàn bộ stack bằng Docker Compose (Postgres thật), chạy Postman collection (20 request) và một kịch bản E2E bằng Playwright qua Nginx — tất cả pass.
+
+**Quyết định đã chốt với người dùng (26–28/09):** commit theo nhóm chức năng (không phải mỗi file một commit); micro ORM chạy đồng bộ trên `Session` hiện có (không đổi sang async/asyncpg); đổi định dạng lỗi API sang kiểu envelope mới và sửa luôn frontend + Postman cho khớp.
+
+**Việc còn treo / cần làm tiếp:**
+- Chưa commit lên git — đang ở trạng thái working tree có thay đổi lớn, cần commit theo nhóm rồi hỏi trước khi push (theo yêu cầu người dùng).
+- `docs/postman/CinemaBooking.postman_collection.json` đã chuyển thành `postman/` ở gốc repo và được `.gitignore` (không commit) — nếu muốn chia sẻ collection cho người chấm/nhóm thì cần bỏ ignore hoặc đính kèm riêng.
+- Chưa thêm Celery worker/beat vào compose (vẫn để comment "task 3.4").
+- Task 2.1 (phim), 2.2 (rạp/phòng/sơ đồ ghế) là bước tiếp theo hợp lý: đã có sẵn `models.py` cho `movies`, khung `cinemas` đã có router đọc-only, chỉ cần thêm repository/service/router CRUD theo đúng mẫu của `users`/`cinemas`.

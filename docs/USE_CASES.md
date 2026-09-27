@@ -1,6 +1,8 @@
-# 2. Use case
+# USE CASES — Cinema Booking
 
-## 2.1 Sơ đồ use case
+Luồng sử dụng chính. Yêu cầu gốc ở [PRD](PRD.md), hành vi API và mã lỗi ở [SPEC](SPEC.md).
+
+## 1. Sơ đồ use case
 
 ```mermaid
 flowchart LR
@@ -23,6 +25,7 @@ flowchart LR
     UC10((Quản lý suất chiếu & giá))
     UC11((Quản lý tài khoản))
     UC12((Xem báo cáo doanh thu))
+    UC13((Tra cứu nhật ký thao tác))
   end
 
   guest --> UC1 & UC2
@@ -30,10 +33,10 @@ flowchart LR
   UC3 -. include .-> UC4
   UC4 --- gateway
   staff --> UC6 & UC7
-  admin --> UC8 & UC9 & UC10 & UC11 & UC12
+  admin --> UC8 & UC9 & UC10 & UC11 & UC12 & UC13
 ```
 
-## 2.2 Đặc tả các use case chính
+## 2. Đặc tả các use case chính
 
 ### UC3 – Đặt vé online
 
@@ -113,3 +116,17 @@ Luồng giống UC3, với các khác biệt: nhân viên thao tác thay khách;
 3. Admin sửa họ tên, số điện thoại, vai trò, rạp, trạng thái khoá. Khi đổi vai trò hoặc khoá, người dùng bị đăng xuất ngay.
 
 **Ngoại lệ:** email trùng (409); dữ liệu đã bị người khác sửa trước (409 `VERSION_CONFLICT`, hệ thống tải lại); admin tự khoá mình (400).
+
+### UC13 – Tra cứu nhật ký thao tác (đã triển khai – tuần 1)
+
+| Mục | Nội dung |
+|---|---|
+| Tác nhân | Admin |
+| Tiền điều kiện | Đã đăng nhập bằng tài khoản admin |
+
+**Luồng chính**
+1. Admin mở nhật ký, lọc theo người thực hiện, hành động (ví dụ `user.update`) hoặc đối tượng (ví dụ tài khoản #5).
+2. Hệ thống trả danh sách mới nhất trước, có phân trang. Mỗi dòng gồm người thực hiện, thời điểm, IP, dữ liệu trước/sau khi đổi (không có mật khẩu hay token) và `request_id`.
+3. Khi cần điều tra sâu hơn, admin dùng `request_id` để tìm đúng dòng log của request đó.
+
+**Ngoại lệ:** tài khoản không phải admin nhận 403.

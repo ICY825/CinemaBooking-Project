@@ -1,6 +1,6 @@
-# 3. ERD
+# ERD — Cinema Booking
 
-Sơ đồ khớp với các model trong `backend/app/models/` và migration `backend/alembic/versions/*_0001_initial_schema.py`.
+Sơ đồ khớp với model trong `src/backend/app/modules/*/models.py` và migration trong `src/backend/migrations/versions/` (0001 schema ban đầu, 0002 thêm `audit_logs.request_id`). CI chạy `alembic check` để bảo đảm model và migration không lệch nhau.
 Các cột `created_at`, `updated_at` có ở hầu hết bảng nên được lược bớt khỏi sơ đồ.
 
 ```mermaid
@@ -155,6 +155,7 @@ erDiagram
     json before
     json after
     string ip
+    string request_id "khớp header X-Request-ID"
   }
 ```
 
@@ -164,5 +165,21 @@ erDiagram
 - **Giá được chốt** vào `showtime_seats.price` và `tickets.price`, nên sửa bảng giá sau đó không làm sai doanh thu cũ.
 - **`reservations.user_id` có thể null**: dùng cho khách mua tại quầy mà không có tài khoản.
 - **`token_version`**: tăng lên thì mọi JWT đã phát cho tài khoản đó (access, refresh, reset) đều mất hiệu lực.
-- **`row_version`**: SQLAlchemy tự tăng mỗi lần UPDATE; dùng để phát hiện hai người sửa cùng lúc.
+- **`row_version`**: repository tăng trong chính câu UPDATE có điều kiện `WHERE id = :id AND row_version = :expected` (`update_versioned` trong `app/common/db.py`); 0 dòng bị ảnh hưởng nghĩa là người khác đã sửa trước, API trả 409.
+- **`audit_logs`** chỉ ghi thêm; `entity_type/entity_id` là tham chiếu đa hình nên không phải FK. `request_id` nối bản ghi với dòng log của request tạo ra nó.
 - **Enum lưu dạng VARCHAR** để thêm giá trị mới mà không cần `ALTER TYPE`, và chạy được trên cả SQLite lẫn Postgres.
+
+## Module sở hữu bảng
+
+Mỗi bảng có đúng một module được viết SQL lên nó (ARCHITECTURE mục 5.3). Module khác cần dữ liệu thì gọi service của module sở hữu.
+
+| Module | Bảng |
+|---|---|
+| `users` | `users` |
+| `audit_logs` | `audit_logs` |
+| `cinemas` | `cinemas`, `auditoriums`, `seats` |
+| `movies` | `movies`, `genres`, `movie_genres` |
+| `showtimes` | `showtimes`, `showtime_seats`, `price_rules`, `holidays` |
+| `bookings` | `reservations`, `tickets` |
+| `payments` | `payments` |
+| `invoices` | `invoices` |

@@ -1,12 +1,26 @@
-# 1. Đặc tả yêu cầu – Hệ thống đặt vé xem phim
+# PRD — Hệ thống đặt vé xem phim (Cinema Booking)
 
-## 1.1 Mục tiêu
+Tài liệu này trả lời câu hỏi *hệ thống phải làm gì*. Hành vi API chi tiết nằm ở [SPEC](SPEC.md), dữ liệu ở [ERD](ERD.md), luồng người dùng ở [USE_CASES](USE_CASES.md), kế hoạch ở [PLAN](PLAN.md).
+
+## 1. Vấn đề và mục tiêu
 
 Hệ thống quản lý một chuỗi rạp chiếu phim gồm các phần: danh mục phim, phòng chiếu và sơ đồ ghế, lịch chiếu, giá vé, đặt vé (online và tại quầy), thanh toán, vé điện tử QR, hoá đơn và báo cáo doanh thu.
 
 Yêu cầu cốt lõi: **mỗi ghế của một suất chiếu chỉ bán được cho đúng một người**, kể cả khi hàng nghìn người cùng đặt lúc mở bán.
 
-## 1.2 Tác nhân
+## 2. Phạm vi và giả định
+
+| Mã | Giả định |
+|---|---|
+| A-01 | Ba vai trò đăng nhập: khách hàng, nhân viên rạp, admin. Nhân viên thuộc đúng một rạp |
+| A-02 | Một chuỗi rạp, nhiều cụm rạp; tiền VND, giờ Việt Nam |
+| A-03 | Thanh toán online qua VNPay sandbox; có provider `mock` để demo không cần mạng. Tại quầy chỉ nhận tiền mặt |
+| A-04 | Vé điện tử là mã QR có chữ ký; không in vé cứng ngoài PDF khổ 80 mm tại quầy |
+| A-05 | Email qua SMTP (MailHog khi dev); chưa có SMS/push |
+
+**Ngoài phạm vi MVP:** ứng dụng di động riêng, nhiều loại tiền tệ, tích hợp hệ thống kế toán, đăng nhập mạng xã hội, 2FA.
+
+## 3. Người dùng và quyền truy cập
 
 | Tác nhân | Mô tả | Phạm vi dữ liệu |
 |---|---|---|
@@ -17,7 +31,7 @@ Yêu cầu cốt lõi: **mỗi ghế của một suất chiếu chỉ bán đư�
 | Cổng thanh toán (VNPay/MoMo) | Hệ thống ngoài, gọi webhook/IPN báo kết quả giao dịch | |
 | Worker (Celery) | Tác nhân hệ thống: nhả ghế hết hạn, gửi email, sinh PDF | |
 
-## 1.3 Yêu cầu chức năng
+## 4. Yêu cầu chức năng
 
 ### F1. Tài khoản và phân quyền
 - F1.1 Khách hàng tự đăng ký bằng email và mật khẩu (ít nhất 8 ký tự, gồm cả chữ và số).
@@ -26,6 +40,7 @@ Yêu cầu cốt lõi: **mỗi ghế của một suất chiếu chỉ bán đư�
 - F1.4 Người dùng tự sửa hồ sơ và đổi mật khẩu; đổi mật khẩu thì đăng xuất mọi thiết bị.
 - F1.5 Admin tạo và sửa tài khoản nhân viên hoặc admin, gán rạp cho nhân viên, khoá hoặc mở khoá tài khoản. Admin không thể tự khoá hay tự hạ quyền của mình.
 - F1.6 Mọi thao tác ghi của admin và nhân viên đều được ghi vào nhật ký (audit log).
+- F1.7 Admin tra cứu nhật ký theo người thực hiện, hành động và đối tượng; mỗi dòng cho biết dữ liệu trước và sau khi đổi.
 
 ### F2. Danh mục phim
 - F2.1 CRUD phim: tên, mô tả, thể loại (nhiều), thời lượng, phân loại độ tuổi (P/K/T13/T16/T18), điểm đánh giá, ngôn ngữ, đạo diễn, ngày khởi chiếu/kết thúc, poster, trailer.
@@ -65,7 +80,7 @@ Yêu cầu cốt lõi: **mỗi ghế của một suất chiếu chỉ bán đư�
 - F8.2 Tỉ lệ lấp đầy theo suất = số ghế đã bán / tổng số ghế.
 - F8.3 Dashboard biểu đồ; xuất PDF và CSV.
 
-## 1.4 Quy tắc nghiệp vụ
+## 5. Quy tắc nghiệp vụ
 
 | Mã | Quy tắc |
 |---|---|
@@ -77,14 +92,32 @@ Yêu cầu cốt lõi: **mỗi ghế của một suất chiếu chỉ bán đư�
 | BR6 | Sửa dữ liệu dùng khoá lạc quan `row_version`; nếu phiên bản đã cũ thì API trả 409 |
 | BR7 | Tiền tệ là VND, lưu dạng `NUMERIC(12,2)`, không dùng số thực |
 
-## 1.5 Yêu cầu phi chức năng
+## 6. Yêu cầu phi chức năng
 
 | Mã | Yêu cầu | Cách đạt |
 |---|---|---|
 | NFR1 | Không bán trùng ghế khi đặt đồng thời | UPDATE có điều kiện trên `showtime_seats` + UNIQUE; kiểm chứng bằng test 50 luồng và k6 |
 | NFR2 | Chịu tải khi mở bán suất hot: p95 < 500 ms với 200 người dùng ảo | k6 (task 8.2), index, cache Redis |
-| NFR3 | Rate limit API đặt vé: 10 lần/phút/người; đăng nhập: 5 lần/phút/IP | Redis, trả 429 + `Retry-After` |
+| NFR3 | Rate limit API đặt vé: 10 lần/phút/người; đăng nhập: 10 lần/phút/IP; quên mật khẩu: 5 lần/15 phút/IP | Redis, trả 429 + `Retry-After` |
 | NFR4 | Bảo mật | bcrypt, JWT ngắn hạn, RBAC, CORS whitelist, secret lấy từ biến môi trường, audit log |
 | NFR5 | In vé và hoá đơn PDF | ReportLab trong worker |
-| NFR6 | Triển khai một lệnh | Docker Compose: api, worker, db, redis, mailhog, web |
+| NFR6 | Triển khai một lệnh | Docker Compose: postgres, redis, api, worker, nginx, mailhog |
 | NFR7 | Giao diện tiếng Việt, dùng được trên điện thoại | AngularJS, layout responsive |
+
+## 7. Màn hình chính
+
+| Vai trò | Màn hình | Trạng thái |
+|---|---|---|
+| Tất cả | Đăng nhập, đăng ký, quên/đặt lại mật khẩu, hồ sơ, đổi mật khẩu | Xong (tuần 1) |
+| Khách vãng lai / khách hàng | Trang chủ phim đang/sắp chiếu, chi tiết phim, chọn suất, sơ đồ ghế, thanh toán, vé của tôi | Tuần 2–5 |
+| Nhân viên | Tổng quan, bán vé tại quầy, soát vé QR | Tuần 6 |
+| Admin | Tổng quan, quản lý tài khoản | Xong (tuần 1) |
+| Admin | Phim, rạp & editor sơ đồ ghế, suất chiếu & bảng giá, báo cáo doanh thu, nhật ký thao tác | Tuần 2–7 |
+
+## 8. Tiêu chí bàn giao
+
+| Mốc | Ngày | Tiêu chí |
+|---|---|---|
+| M1 | 18/10/2026 | Đặt vé online + giữ ghế chạy được; test 50 luồng tranh một ghế chỉ 1 thành công |
+| M2 | 08/11/2026 | Thanh toán, vé QR + PDF, bán vé quầy, check-in, báo cáo doanh thu |
+| M3 | 20/11/2026 | Demo luồng đặt vé → check-in; template sơ đồ ghế; dashboard doanh thu theo phim; tài liệu + Postman; CI xanh |

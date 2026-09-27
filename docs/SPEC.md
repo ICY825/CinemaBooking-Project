@@ -1,0 +1,182 @@
+# SPEC — Đặc tả triển khai Cinema Booking
+
+Tài liệu này mô tả **hành vi** của hệ thống: quy ước API, mã lỗi, transaction và các thuật toán khó (giữ ghế, định giá, vé QR, hoàn/đổi vé). Phạm vi và yêu cầu nằm ở [PRD](PRD.md); bảng và ràng buộc ở [ERD](ERD.md); kiến trúc ở [ARCHITECTURE](ARCHITECTURE.md).
+
+Nhãn: **Implemented** = đã có mã và test; **Planned** = thiết kế cho task trong [PLAN](PLAN.md).
+
+## 1. Phạm vi và quy ước
+
+- Base URL: `/api/v1`. Swagger tại `/docs`, OpenAPI tại `/openapi.json`.
+- JSON UTF-8, response khai báo `Content-Type: application/json; charset=utf-8`.
+- Thời gian: ISO 8601, lưu và trả UTC; frontend hiển thị `Asia/Ho_Chi_Minh`.
+- Tiền: VND, số thập phân 2 chữ số (`NUMERIC(12,2)`), làm tròn giá vé đến 1.000đ.
+
+## 2. Thành phần và trách nhiệm
+
+| Tầng | Trách nhiệm | Không được |
+|---|---|---|
+| `router.py` | map HTTP ↔ schema Pydantic, gắn dependency quyền | chứa nghiệp vụ, viết SQL |
+| `service.py` | nghiệp vụ, kiểm phạm vi, transaction (`commit`/`rollback`), ghi audit | viết SQL trực tiếp |
+| `repository.py` | SQL tay qua `app/common/db.py`, trả dataclass | commit, raise lỗi HTTP |
+| `permissions.py` | kiểm phạm vi bản ghi của module | truy cập HTTP |
+
+## 3. Quy ước giao tiếp
+
+### 3.1 Request và response
+
+- **Xác thực:** header `Authorization: Bearer <access_token>`.
+- **Mã tương quan:** client có thể gửi `X-Request-ID` (≤ 64 ký tự `[A-Za-z0-9._:-]`); không gửi hoặc sai định dạng thì server sinh mới. Mọi response đều có header này.
+- **Phân trang:** query `page` (mặc định 1, ≥ 1) và `page_size` (mặc định 20, 1–100). Response:
+  ```json
+  {"items": [...], "page": 1, "page_size": 20, "total": 57}
+  ```
+  Thứ tự luôn có khoá phụ (`id`) để trang ổn định.
+- **Khoá lạc quan:** tài nguyên có `row_version`. Lệnh sửa (PATCH) bắt buộc gửi `row_version` đọc được lần cuối; thiếu thì `422`, đã cũ thì `409 VERSION_CONFLICT`. Mỗi lần sửa thành công `row_version` tăng 1.
+- **PATCH từng phần:** chỉ trường có trong body mới bị đổi. `null` tường minh chỉ xoá được cột cho phép null (`phone`, `cinema_id`); `null` cho cột bắt buộc bị bỏ qua.
+
+### 3.2 Mã lỗi chuẩn
+
+Mọi lỗi có dạng:
+
+```json
+{
+  "error": {"code": "VERSION_CONFLICT", "message": "Dữ liệu đã bị người khác thay đổi, vui lòng tải lại.", "details": {"field": "row_version"}},
+  "request_id": "req-7cfafba82ba044009d86c5fba7b0490f"
+}
+```
+
+`message` là tiếng Việt để hiển thị; client rẽ nhánh theo `code`. `details` tuỳ lỗi.
+
+| HTTP | `code` | Khi nào |
+|---|---|---|
+| 400 | `WRONG_PASSWORD` | đổi mật khẩu với mật khẩu hiện tại sai |
+| 400 | `SELF_LOCKOUT` | admin tự khoá hoặc tự hạ quyền mình |
+| 401 | `UNAUTHENTICATED` | thiếu/sai token; đăng nhập sai email hoặc mật khẩu |
+| 401 | `TOKEN_EXPIRED` | token hết hạn hoặc đã bị thu hồi (đăng xuất, đổi mật khẩu, khoá, đổi quyền) |
+| 403 | `PERMISSION_DENIED` | vai trò không có quyền |
+| 403 | `ACCOUNT_LOCKED` | đăng nhập vào tài khoản đã khoá |
+| 404 | `RESOURCE_NOT_FOUND` | không có tài nguyên hoặc sai đường dẫn |
+| 409 | `VERSION_CONFLICT` | `row_version` đã cũ |
+| 409 | `DUPLICATE_RESOURCE` | trùng khoá duy nhất; `details.field` cho biết trường (ví dụ `email`) |
+| 409 | `INVALID_STATE` | thao tác không hợp lệ với trạng thái hiện tại |
+| 409 | `SEAT_TAKEN` | *(Planned)* có ghế đã bị giữ/bán; `details.seat_ids` |
+| 422 | `VALIDATION_ERROR` | body/query sai; `details` là danh sách `{location, message, type, context?}`, không bao giờ chứa giá trị đã gửi |
+| 422 | `CINEMA_REQUIRED` | tạo/sửa nhân viên không có rạp |
+| 422 | `RESET_TOKEN_INVALID` | liên kết đặt lại mật khẩu sai, hết hạn hoặc đã dùng |
+| 429 | `RATE_LIMITED` | vượt giới hạn; header `Retry-After` (giây) |
+| 500 | `INTERNAL_SERVER_ERROR` | lỗi không lường trước; chi tiết chỉ nằm trong log theo `request_id` |
+| 503 | `DEPENDENCY_UNAVAILABLE` | Redis không phản hồi ở route nhạy cảm (đăng nhập, quên mật khẩu) |
+
+## 4. Xác thực và phân quyền — SP-01 (Implemented)
+
+- **Mật khẩu:** ≥ 8 ký tự, có cả chữ và số, ≤ 72 byte (giới hạn bcrypt). Băm bcrypt.
+- **Token:** JWT HS256 với claim `sub` (id), `type` (`access`/`refresh`/`reset`), `ver` (= `users.token_version`), `iat`, `exp`, `jti`. Không mang vai trò. Access 15 phút, refresh 7 ngày, reset 30 phút. Token sai loại bị từ chối.
+- **Thu hồi:** đăng xuất, đổi mật khẩu, đặt lại mật khẩu, khoá tài khoản, đổi vai trò → `token_version + 1` → mọi token cũ trả `401 TOKEN_EXPIRED`. Liên kết đặt lại mật khẩu vì thế chỉ dùng được một lần.
+- **Chống dò tài khoản:** đăng nhập sai email hay sai mật khẩu cùng thông báo và cùng thời gian xử lý (luôn chạy bcrypt); quên mật khẩu luôn trả `202` với cùng thông điệp.
+- **Quyền theo vai trò** (`app/core/permissions.py`):
+
+  | Quyền | admin | staff | customer |
+  |---|---|---|---|
+  | `user.manage`, `audit.read`, `catalog.manage`, `showtime.manage`, `report.read` | ✓ | | |
+  | `pos.sell`, `ticket.checkin` | ✓ | ✓ (chỉ rạp của mình) | |
+
+- **Rate limit** (theo IP, Redis): `POST /auth/login` 10 lần/phút, `POST /auth/forgot-password` 5 lần/15 phút, route khác 120 lần/phút. *(Planned, task 4.2)* `POST /reservations` 10 lần/phút theo `user_id`.
+
+## 5. Tài khoản và audit — SP-02 (Implemented)
+
+- Admin tạo tài khoản `staff` (bắt buộc `cinema_id` của rạp chưa xoá) hoặc `admin`. Khách tự đăng ký qua `/auth/register` luôn nhận vai trò `customer`.
+- Đổi `role` hoặc đặt `is_active=false` thu hồi phiên của người đó ngay.
+- Mỗi thao tác ghi của admin/nhân viên và mỗi lần đổi/đặt lại mật khẩu ghi một dòng `audit_logs` **trong cùng transaction**: `actor_id`, `action` (`user.create`, `user.update`, `user.change_password`, `user.reset_password`...), `entity_type/entity_id`, `before/after` (đã bỏ `password_hash`, `token_version`), `ip`, `request_id`.
+- `GET /audit-logs` (admin): lọc `actor_id`, `action`, `entity_type`, `entity_id`; mới nhất trước.
+
+## 6. Giữ ghế và chống đặt trùng — SP-03 (Planned, task 4.2)
+
+- Khi tạo suất chiếu, hệ thống sinh sẵn `showtime_seats` (mỗi ghế một dòng) và chốt giá vào cột `price`.
+- **Giữ ghế là một câu UPDATE có điều kiện, chạy trong một transaction:**
+  ```sql
+  UPDATE showtime_seats
+     SET status='held', reservation_id=:rid, held_until=now()+interval '10 min', row_version=row_version+1
+   WHERE showtime_id=:sid AND seat_id = ANY(:seat_ids)
+     AND (status='available' OR (status='held' AND held_until < now()));
+  ```
+  Nếu số dòng bị ảnh hưởng nhỏ hơn số ghế yêu cầu thì rollback toàn bộ và trả `409 SEAT_TAKEN`. Postgres khoá theo dòng nên hai request tranh cùng một ghế thì chỉ một request thắng.
+- Database là nơi quyết định cuối cùng. Redis chỉ làm các việc phụ: (a) có thể thêm `SET NX` để từ chối sớm khi quá tải, (b) pub/sub đẩy trạng thái ghế lên WebSocket, (c) rate limit. Vì vậy Redis có sập thì vẫn không bán trùng ghế.
+- Khi thanh toán xong: `UPDATE ... SET status='sold' WHERE reservation_id=:rid AND held_until >= now()`. Nếu lúc đó ghế đã hết hạn giữ, đơn chuyển sang trạng thái hoàn tiền tự động.
+- Celery beat chạy mỗi 30 giây: nhả các ghế `held` đã quá hạn và chuyển đơn sang `expired`. Job này có chạy chậm cũng không sao, vì câu UPDATE ở trên đã coi ghế hết hạn là ghế trống.
+- Tối đa 8 ghế mỗi đơn (PRD F5.2). Không bán cho suất đã bắt đầu hoặc đã huỷ (PRD BR4).
+- Test 4.4: 50 luồng cùng giữ một ghế thì đúng 1 luồng thành công, 49 luồng nhận 409. Chạy trên Postgres thật, không chạy trên SQLite.
+
+## 7. Định giá — SP-04 (Planned, task 3.2)
+
+`giá = base_price(suất, theo định dạng) + phụ thu loại ghế + phụ thu khung giờ/ngày (cuối tuần, ngày lễ)`
+
+- Luôn tính bằng `Decimal` và làm tròn đến 1.000đ.
+- Giá được chốt vào `showtime_seats.price` lúc tạo suất, nên sửa bảng giá sau đó không ảnh hưởng tới vé đã bán.
+- Khi có nhiều quy tắc cùng khớp thì áp dụng theo `priority`.
+- Suất chiếu không được trùng phòng: khoảng `[starts_at, ends_at + cleaning_minutes)` không giao nhau (PRD F4.2), trùng thì `409`.
+
+## 8. Vé QR, check-in, hoàn/đổi vé — SP-05 (Planned, task 5.2–6.2)
+
+- `tickets.code` = `secrets.token_urlsafe(16)`. Nội dung QR = `CB1.<code>.<HMAC-SHA256 rút gọn>`, nên không thể đoán mã hoặc tự tạo vé giả.
+- Check-in: `UPDATE tickets SET status='used', checked_in_at=now(), checked_in_by=:staff WHERE code=:c AND status='valid'`. Câu lệnh atomic nên một vé không thể dùng lại lần hai.
+- Trước khi check-in, kiểm tra thêm: vé đúng rạp của nhân viên, và thời điểm quét nằm trong khoảng từ 30 phút trước đến 15 phút sau giờ chiếu.
+- Vé PDF gồm thông tin suất chiếu và mã QR. Worker render PDF, lưu vào thư mục private, người dùng tải qua endpoint có xác thực.
+- Chính sách hoàn/đổi (lưu trong cấu hình nên có thể chỉnh):
+
+  | Thời điểm so với giờ chiếu | Huỷ vé | Đổi vé |
+  |---|---|---|
+  | ≥ 24 giờ | Hoàn 100% | Được đổi (cùng phim, tối đa 1 lần) |
+  | 2 – 24 giờ | Hoàn 70% | Được đổi |
+  | < 2 giờ hoặc đã check-in | Không hoàn | Không đổi |
+
+  Đổi vé gồm 3 bước trong một transaction: giữ ghế ở suất mới, huỷ vé cũ, rồi thu thêm tiền chênh lệch (nếu vé mới rẻ hơn thì không hoàn phần chênh lệch).
+
+## 9. Thanh toán — SP-06 (Planned, task 5.1)
+
+- Dùng VNPay sandbox, cộng thêm provider `mock` để demo mà không cần mạng.
+- Luồng trạng thái: `pending → succeeded | failed`, sau đó có thể `→ refunded`.
+- Webhook/IPN phải kiểm tra checksum và xử lý idempotent theo `provider_txn_id`: nhận trùng webhook không làm đổi kết quả. Mỗi lần tạo giao dịch có `idempotency_key` duy nhất.
+- Việc gửi email và tạo PDF được ghi vào outbox, rồi worker xử lý.
+
+## 10. Báo cáo — SP-07 (Planned, task 7.1)
+
+- Doanh thu = tổng thanh toán thành công trừ tổng tiền đã hoàn, nhóm theo phim / suất chiếu / rạp / ngày.
+- Tỉ lệ lấp đầy = số ghế đã bán / tổng số ghế của suất.
+- Kết quả cache trong Redis 5 phút, key gồm phạm vi (rạp, khoảng ngày).
+- Xuất được PDF và CSV.
+
+## 11. Danh mục endpoint
+
+| Module | Endpoint | Quyền | Trạng thái |
+|---|---|---|---|
+| Auth | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/forgot-password`, `/auth/reset-password` | public | Implemented |
+| | `POST /auth/logout` | đã đăng nhập | Implemented |
+| Users | `GET/PATCH /users/me`, `POST /users/me/change-password` | đã đăng nhập | Implemented |
+| | `GET/POST /users`, `GET/PATCH /users/{id}` | `user.manage` | Implemented |
+| Audit | `GET /audit-logs` | `audit.read` | Implemented |
+| Cinemas | `GET /cinemas` | public | Implemented |
+| | CRUD cinemas/auditoriums, `GET /auditoriums/{id}/seat-map`, `PUT /auditoriums/{id}/seats` (template sơ đồ ghế) | `catalog.manage` | Planned (2.2) |
+| Movies | `GET /movies`, `GET /movies/{id}` | public | Planned (2.1) |
+| | `POST/PATCH/DELETE /movies/{id}` | `catalog.manage` | Planned (2.1) |
+| Showtimes | `GET /showtimes?movie&cinema&date&format`, `GET /showtimes/{id}/seats` | public | Planned (3.1) |
+| | CRUD showtimes, price rules | `showtime.manage` | Planned (3.1–3.2) |
+| Booking | `POST /reservations` (giữ ghế), `POST /reservations/{id}/checkout`, `POST /reservations/{id}/cancel`, `POST /tickets/{id}/exchange` | khách / nhân viên | Planned (4.x, 5.3) |
+| Payment | `POST /payments/{provider}/ipn` | cổng thanh toán | Planned (5.1) |
+| Staff | `POST /pos/sales`, `POST /checkin` | `pos.sell`, `ticket.checkin` | Planned (6.1–6.2) |
+| Reports | `GET /reports/revenue?group_by=movie\|showtime\|cinema`, `/reports/occupancy`, `.pdf/.csv` | `report.read` | Planned (7.1) |
+| Realtime | `WS /ws/showtimes/{id}` | public | Planned (4.1) |
+| Hệ thống | `GET /health` (liveness), `GET /ready` (DB + Redis) | public | Implemented |
+
+## 12. Bảo mật, vận hành và kiểm thử — SP-08
+
+- Secret (`JWT_SECRET_KEY`, mật khẩu DB) lấy từ biến môi trường; thiếu `JWT_SECRET_KEY` thì ứng dụng không khởi động.
+- Log: một dòng mỗi request, không có body, có `request_id`; key nhạy cảm bị che.
+- `/health` không chạm DB (dùng cho healthcheck container); `/ready` kiểm DB và Redis, trả `503` nếu một trong hai lỗi.
+- Kiểm thử:
+
+  | Mức | Nội dung | Chạy |
+  |---|---|---|
+  | Unit | micro ORM, JWT/bcrypt, bảng quyền, middleware (request id, envelope lỗi, rate limit với Redis giả) | `pytest tests/unit` |
+  | Integration | API qua `TestClient` với DB thật: auth, tài khoản, khoá lạc quan, audit, rạp | `pytest` (SQLite) và `TEST_DATABASE_URL=... pytest` (Postgres) |
+  | API end-to-end | Postman collection qua Nginx | `make api-test` |
+  | Tải | k6: 200 VU giữ ghế cùng suất | task 8.2 |
