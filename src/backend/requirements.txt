@@ -1,0 +1,24 @@
+# Phiên bản được pin để build lặp lại cho cùng kết quả.
+# Nâng phiên bản là thay đổi có chủ đích: sửa file này rồi chạy lại CI.
+
+# Web framework
+fastapi==0.141.1
+uvicorn[standard]==0.54.0
+python-multipart==0.0.32
+
+# Cơ sở dữ liệu
+sqlalchemy==2.1.0
+psycopg[binary]==3.3.6
+alembic==1.20.0
+
+# Cấu hình và validation
+pydantic==2.13.5
+pydantic-settings==2.15.0
+email-validator==2.3.0
+
+# Bảo mật
+PyJWT==2.15.0
+bcrypt==5.0.0
+
+# Rate limit, cache; Celery broker từ task 3.4
+redis==8.1.0
