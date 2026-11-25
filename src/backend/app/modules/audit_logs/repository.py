@@ -30,7 +30,10 @@ class AuditLogRow:
     created_at: datetime
 
 
-_COLUMNS = "id, actor_id, action, entity_type, entity_id, before, after, ip, request_id, created_at"
+# `before` là từ khoá của MySQL nên phải bọc backtick (SQLite cũng chấp nhận).
+_COLUMNS = (
+    "id, actor_id, action, entity_type, entity_id, `before`, `after`, ip, request_id, created_at"
+)
 
 
 def _json(value: dict[str, Any] | None) -> str | None:
@@ -54,7 +57,7 @@ def insert(
         db,
         """
         INSERT INTO audit_logs
-            (actor_id, action, entity_type, entity_id, before, after, ip, request_id)
+            (actor_id, action, entity_type, entity_id, `before`, `after`, ip, request_id)
         VALUES
             (:actor_id, :action, :entity_type, :entity_id, :before, :after, :ip, :request_id)
         """,

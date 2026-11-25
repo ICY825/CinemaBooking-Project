@@ -5,8 +5,8 @@ class Settings(BaseSettings):
     APP_NAME: str = "Cinema Booking"
     ENVIRONMENT: str = "development"
 
-    # Postgres trong compose; chạy local không Docker thì đặt sqlite:///./cinema.db.
-    DATABASE_URL: str = "postgresql+psycopg://postgres:postgres@postgres:5432/cinema_booking"
+    # MySQL 8 trong compose; chạy local trỏ tới MySQL trên máy (xem src/backend/.env.example).
+    DATABASE_URL: str = "mysql+pymysql://cinema:cinema@mysql:3306/cinema_booking?charset=utf8mb4"
     REDIS_URL: str = "redis://redis:6379/0"
     # Chạy local không có Redis thì tắt, nếu không đăng nhập sẽ bị 503 (xem middleware/rate_limit).
     RATE_LIMIT_ENABLED: bool = True

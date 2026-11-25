@@ -8,8 +8,9 @@ vì migration 0001 đã tạo schema theo đúng các tên này.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
-from sqlalchemy import MetaData, create_engine
+from sqlalchemy import Connection, MetaData, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import settings
@@ -28,16 +29,27 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
-def _connect_args(url: str) -> dict:
-    # SQLite chỉ dùng cho chạy local và test; TestClient gọi từ thread khác thread tạo kết nối.
-    return {"check_same_thread": False} if url.startswith("sqlite") else {}
+def engine_options(url: str) -> dict[str, Any]:
+    """Tham số `create_engine` theo loại DB. Dùng chung cho app, Alembic và test.
+
+    - MySQL: cột `DATETIME` không lưu múi giờ, còn `CURRENT_TIMESTAMP` tính theo `time_zone`
+      của phiên. Ép phiên về UTC để giá trị do server sinh (`created_at`) và giá trị do Python
+      ghi (`datetime.now(UTC)`) cùng hệ quy chiếu (SPEC mục 1: DB lưu UTC). `pool_recycle`
+      nhỏ hơn `wait_timeout` mặc định (8 giờ) để không dùng phải kết nối đã bị server đóng.
+    - SQLite chỉ dùng cho chạy nhanh và test; TestClient gọi từ thread khác thread tạo kết nối.
+    """
+    if url.startswith("mysql"):
+        return {
+            "pool_pre_ping": True,
+            "pool_recycle": 3600,
+            "connect_args": {"charset": "utf8mb4", "init_command": "SET time_zone = '+00:00'"},
+        }
+    if url.startswith("sqlite"):
+        return {"connect_args": {"check_same_thread": False}}
+    return {"pool_pre_ping": True}
 
 
-engine = create_engine(
-    settings.DATABASE_URL,
-    pool_pre_ping=True,
-    connect_args=_connect_args(settings.DATABASE_URL),
-)
+engine = create_engine(settings.DATABASE_URL, **engine_options(settings.DATABASE_URL))
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
@@ -45,3 +57,19 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 def get_db() -> Iterator[Session]:
     with SessionLocal() as session:
         yield session
+
+
+def truncate_tables(connection: Connection, table_names: list[str]) -> None:
+    """Xoá sạch dữ liệu các bảng và đặt lại id tự tăng; giữ schema. Dùng cho seed `--reset` và
+    fixture test, không dùng trong code nghiệp vụ. Tên bảng lấy từ `Base.metadata`."""
+    if connection.dialect.name == "mysql":
+        # TRUNCATE bị khoá ngoại chặn kể cả khi bảng con rỗng: tắt kiểm tra trong phiên này.
+        connection.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+        try:
+            for name in table_names:
+                connection.execute(text(f"TRUNCATE TABLE `{name}`"))
+        finally:
+            connection.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+        return
+    for name in reversed(table_names):  # bảng con trước, bảng cha sau
+        connection.execute(text(f"DELETE FROM `{name}`"))  # noqa: S608 - tên bảng từ metadata

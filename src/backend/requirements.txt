@@ -8,7 +8,9 @@ python-multipart==0.0.32
 
 # Cơ sở dữ liệu
 sqlalchemy==2.1.0
-psycopg[binary]==3.3.6
+PyMySQL==1.2.4
+# PyMySQL cần cryptography cho xác thực caching_sha2_password mặc định của MySQL 8
+cryptography==50.0.2
 alembic==1.20.0
 
 # Cấu hình và validation

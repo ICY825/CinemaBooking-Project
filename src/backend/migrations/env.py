@@ -12,6 +12,7 @@ from alembic import context
 from sqlalchemy import create_engine
 
 from app.core.config import settings
+from app.core.database import engine_options
 from app.models import Base
 
 
@@ -36,7 +37,7 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    engine = create_engine(settings.DATABASE_URL)
+    engine = create_engine(settings.DATABASE_URL, **engine_options(settings.DATABASE_URL))
     with engine.connect() as connection:
         context.configure(
             connection=connection,

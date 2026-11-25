@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.common import db as sql
 from app.common.utils import expect
-from app.common.utils.pagination import PageParams, escape_like
+from app.common.utils.pagination import LIKE_ESCAPE, PageParams, contains_pattern
 
 
 @dataclass(frozen=True)
@@ -67,16 +67,14 @@ def create(
     role: str,
     cinema_id: int | None = None,
 ) -> UserRow:
-    row = sql.query_one(
+    user_id = sql.insert(
         db,
-        UserRow,
-        f"""
+        """
         INSERT INTO users
             (email, password_hash, full_name, phone, role, cinema_id,
              is_active, token_version, loyalty_points, row_version)
         VALUES
             (:email, :password_hash, :full_name, :phone, :role, :cinema_id, :is_active, 0, 0, 1)
-        RETURNING {_COLUMNS}
         """,
         email=email,
         password_hash=password_hash,
@@ -86,7 +84,7 @@ def create(
         cinema_id=cinema_id,
         is_active=True,
     )
-    return expect(row, "INSERT ... RETURNING không trả dòng nào")
+    return expect(get_by_id(db, user_id), "Không đọc lại được tài khoản vừa tạo")
 
 
 def list_page(
@@ -95,8 +93,10 @@ def list_page(
     clauses: list[str] = []
     params: dict[str, Any] = {}
     if q:
-        clauses.append("(lower(email) LIKE :q ESCAPE '\\' OR lower(full_name) LIKE :q ESCAPE '\\')")
-        params["q"] = f"%{escape_like(q.lower())}%"
+        clauses.append(
+            f"(lower(email) LIKE :q {LIKE_ESCAPE} OR lower(full_name) LIKE :q {LIKE_ESCAPE})"
+        )
+        params["q"] = contains_pattern(q)
     if role:
         clauses.append("role = :role")
         params["role"] = role

@@ -41,23 +41,24 @@ jobs:
         run: mypy app
 
   test:
-    name: Test (SQLite và PostgreSQL)
+    name: Test (SQLite và MySQL)
     runs-on: ubuntu-latest
 
     services:
-      postgres:
-        image: postgres:16-alpine
+      mysql:
+        image: mysql:8.4
         env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: cinema_booking_test
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: cinema_booking_test
+          MYSQL_USER: cinema
+          MYSQL_PASSWORD: cinema
         ports:
-          - 5432:5432
+          - 3306:3306
         options: >-
-          --health-cmd "pg_isready -U postgres"
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ucinema -pcinema --silent"
           --health-interval 5s
           --health-timeout 3s
-          --health-retries 20
+          --health-retries 30
 
     steps:
       - uses: actions/checkout@v4
@@ -76,17 +77,17 @@ jobs:
         working-directory: ${{ env.BACKEND_DIR }}
         run: pytest --cov=app --cov-report=term-missing --cov-fail-under=80
 
-      # SQL tay của micro ORM phải chạy được trên cả SQLite lẫn Postgres.
-      - name: Test trên PostgreSQL (schema tạo bằng migration)
+      # SQL tay của micro ORM phải chạy được trên cả SQLite lẫn MySQL.
+      - name: Test trên MySQL (schema tạo bằng migration)
         working-directory: ${{ env.BACKEND_DIR }}
         env:
-          TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/cinema_booking_test
+          TEST_DATABASE_URL: mysql+pymysql://cinema:cinema@127.0.0.1:3306/cinema_booking_test?charset=utf8mb4
         run: pytest
 
       - name: Migration lên/xuống được và khớp model
         working-directory: ${{ env.BACKEND_DIR }}
         env:
-          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/cinema_booking_test
+          DATABASE_URL: mysql+pymysql://cinema:cinema@127.0.0.1:3306/cinema_booking_test?charset=utf8mb4
           JWT_SECRET_KEY: ci-secret-key-not-for-production
         run: |
           python -m alembic downgrade base
@@ -106,7 +107,7 @@ jobs:
           echo "JWT_SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')" >> .env
 
       - name: Dựng stack (api tự migrate + seed)
-        run: docker compose up -d --build --wait postgres redis api nginx
+        run: docker compose up -d --build --wait mysql redis api nginx
 
       - name: Health và đăng nhập qua Nginx
         run: |

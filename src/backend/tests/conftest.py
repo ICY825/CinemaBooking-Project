@@ -1,9 +1,11 @@
 """Fixture dùng chung cho unit test và integration test.
 
 Integration test mặc định chạy trên SQLite in-memory (nhanh, không cần Docker), schema tạo bằng
-`create_all`. Đặt `TEST_DATABASE_URL` trỏ tới một PostgreSQL trống để chạy cùng bộ test trên
-Postgres thật, schema tạo bằng `alembic upgrade head` (CI làm vậy): SQL tay của micro ORM phải
+`create_all`. Đặt `TEST_DATABASE_URL` trỏ tới một database MySQL trống để chạy cùng bộ test trên
+MySQL thật, schema tạo bằng `alembic upgrade head` (CI làm vậy): SQL tay của micro ORM phải
 chạy được trên cả hai.
+
+    TEST_DATABASE_URL=mysql+pymysql://cinema:...@localhost:3306/cinema_booking_test pytest
 """
 
 from __future__ import annotations
@@ -23,11 +25,11 @@ os.environ["RATE_LIMIT_ENABLED"] = "false"
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.core.database import get_db
+from app.core.database import engine_options, get_db, truncate_tables
 from app.main import create_app
 from app.models import Base
 
@@ -40,8 +42,8 @@ def _test_database_url() -> str:
 
 
 @pytest.fixture(scope="session")
-def postgres_url() -> str | None:
-    """Chạy migration một lần cho cả phiên test khi dùng Postgres."""
+def real_db_url() -> str | None:
+    """Chạy migration một lần cho cả phiên test khi dùng MySQL thật."""
     url = _test_database_url()
     if not url:
         return None
@@ -59,8 +61,8 @@ def postgres_url() -> str | None:
 
 
 @pytest.fixture
-def db_engine(postgres_url: str | None) -> Iterator[Engine]:
-    if postgres_url is None:
+def db_engine(real_db_url: str | None) -> Iterator[Engine]:
+    if real_db_url is None:
         engine = create_engine(
             "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
         )
@@ -69,12 +71,11 @@ def db_engine(postgres_url: str | None) -> Iterator[Engine]:
         engine.dispose()
         return
 
-    engine = create_engine(postgres_url)
+    engine = create_engine(real_db_url, **engine_options(real_db_url))
     yield engine
     # Dọn dữ liệu sau mỗi test, giữ schema và bảng alembic_version.
     with engine.begin() as connection:
-        tables = ", ".join(f'"{t.name}"' for t in Base.metadata.sorted_tables)
-        connection.execute(text(f"TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE"))
+        truncate_tables(connection, [t.name for t in Base.metadata.sorted_tables])
     engine.dispose()
 
 

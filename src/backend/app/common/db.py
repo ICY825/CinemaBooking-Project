@@ -9,9 +9,18 @@ Quy ước:
 
 - Không nối giá trị người dùng vào SQL. Chỉ tên bảng/cột lấy từ hằng trong code (allowlist)
   mới được đưa vào chuỗi SQL, ví dụ ORDER BY hoặc SET động (`identifier`, `order_by`).
-- Chỉ dùng SQL chạy được trên cả PostgreSQL và SQLite (test chạy SQLite): `CURRENT_TIMESTAMP`
-  thay cho `now()`, `lower(x) LIKE lower(:q)` thay cho `ILIKE`, `CAST(x AS type)` thay cho `::type`
-  (dấu `:` xung đột với tham số của `text()`).
+- Chỉ dùng SQL chạy được trên cả MySQL 8 (DB thật) và SQLite (test nhanh không cần server):
+  - `CURRENT_TIMESTAMP` thay cho `now()`/`UTC_TIMESTAMP()`; phiên MySQL đã ép về UTC
+    (`app/core/database.py`).
+  - Không có `RETURNING` (MySQL 8 không hỗ trợ): INSERT đi qua `insert()` lấy id vừa sinh rồi
+    đọc lại bằng SELECT.
+  - Không có `ON CONFLICT`/`ON DUPLICATE KEY`: kiểm trùng trước, bắt `IntegrityError` cho
+    trường hợp đua.
+  - LIKE dùng `ESCAPE '!'` (xem `escape_like`); `'\\'` là ký tự escape chuỗi của MySQL nên
+    `ESCAPE '\\'` không viết được giống nhau trên hai DB.
+  - Tên cột trùng từ khoá của MySQL (`before`, `rank`...) bọc trong dấu backtick; SQLite
+    cũng hiểu cú pháp này. Không dùng dấu nháy kép cho tên (MySQL coi là chuỗi).
+  - Không dùng `::type` (dấu `:` xung đột với tham số của `text()`); dùng `CAST(x AS type)`.
 - `updated_at` không được ORM tự cập nhật ở đây: mọi UPDATE phải tự đặt
   `updated_at = CURRENT_TIMESTAMP` (hàm `update_versioned` đã làm).
 - INSERT phải ghi rõ các cột có default phía Python (`row_version`, `is_active`...): default
@@ -21,12 +30,13 @@ Quy ước:
 from __future__ import annotations
 
 import dataclasses
+import enum
 import json
 import re
 import types
 import typing
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from functools import cache
 from typing import Any, TypeVar, cast
@@ -53,13 +63,22 @@ def _to_json(value: Any) -> Any:
     return json.loads(value) if isinstance(value, str) else value
 
 
-# Driver SQLite trả int cho bool, chuỗi cho datetime/date/JSON; Postgres trả đúng kiểu.
+def _to_time(value: Any) -> Any:
+    if isinstance(value, str):
+        return time.fromisoformat(value)
+    if isinstance(value, timedelta):  # PyMySQL trả cột TIME dưới dạng timedelta
+        return (datetime.min + value).time()
+    return value
+
+
+# Driver SQLite trả int cho bool, chuỗi cho datetime/date/JSON; PyMySQL trả int (TINYINT) cho
+# bool, chuỗi cho JSON và datetime không có múi giờ.
 # Ép theo kiểu khai báo của dataclass để repository không phụ thuộc driver.
 _CONVERTERS: dict[Any, Callable[[Any], Any]] = {
     bool: lambda v: bool(v) if isinstance(v, int) else v,
     datetime: _to_datetime,
     date: lambda v: date.fromisoformat(v) if isinstance(v, str) else v,
-    time: lambda v: time.fromisoformat(v) if isinstance(v, str) else v,
+    time: _to_time,
     Decimal: lambda v: v if isinstance(v, Decimal) else Decimal(str(v)),
     dict: _to_json,
     list: _to_json,
@@ -91,29 +110,86 @@ def _to_row(row_type: type[T], mapping: RowMapping) -> T:
     return row_type(**values)
 
 
+def _bind_value(value: Any) -> Any:
+    """Chuẩn hoá giá trị tham số để hai driver nhận giống nhau.
+
+    - datetime có múi giờ -> UTC không kèm múi giờ: DB lưu UTC dạng naive (PyMySQL bỏ qua
+      tzinfo, sqlite3 lại ghi thêm `+00:00` làm so sánh chuỗi lệch).
+    - Decimal -> chuỗi: sqlite3 không bind được Decimal; MySQL tự ép chuỗi số về DECIMAL.
+    - Enum -> `.value`.
+    """
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, enum.Enum):
+        return value.value
+    return value
+
+
+def _bind(params: Mapping[str, Any]) -> dict[str, Any]:
+    return {name: _bind_value(value) for name, value in params.items()}
+
+
 def query(db: Session, row_type: type[T], sql: str, **params: Any) -> list[T]:
-    result = db.execute(text(sql), params)
+    result = db.execute(text(sql), _bind(params))
     return [_to_row(row_type, row) for row in result.mappings()]
 
 
 def query_one(db: Session, row_type: type[T], sql: str, **params: Any) -> T | None:
-    row = db.execute(text(sql), params).mappings().first()
+    row = db.execute(text(sql), _bind(params)).mappings().first()
     return _to_row(row_type, row) if row is not None else None
 
 
 def scalar(db: Session, sql: str, **params: Any) -> Any:
-    return db.scalar(text(sql), params)
+    return db.scalar(text(sql), _bind(params))
 
 
 def column(db: Session, sql: str, **params: Any) -> list[Any]:
     """Giá trị cột đầu tiên của mọi dòng, ví dụ danh sách id."""
-    return list(db.scalars(text(sql), params))
+    return list(db.scalars(text(sql), _bind(params)))
 
 
 def execute(db: Session, sql: str, **params: Any) -> int:
-    """Chạy INSERT/UPDATE/DELETE, trả số dòng bị ảnh hưởng."""
-    result = db.execute(text(sql), params)
+    """Chạy INSERT/UPDATE/DELETE, trả số dòng bị ảnh hưởng.
+
+    MySQL đếm dòng *thực sự đổi giá trị*, không phải dòng khớp WHERE: UPDATE ghi lại đúng giá
+    trị cũ trả 0. Câu UPDATE cần biết "có khớp không" phải luôn đổi ít nhất một cột (ví dụ
+    `row_version = row_version + 1` như `update_versioned`).
+    """
+    result = db.execute(text(sql), _bind(params))
     return int(result.rowcount)  # type: ignore[attr-defined]
+
+
+def insert(db: Session, sql: str, **params: Any) -> int:
+    """Chạy một câu INSERT một dòng, trả id tự tăng vừa sinh (thay cho `RETURNING id`)."""
+    result = db.execute(text(sql), _bind(params))
+    new_id = result.lastrowid  # type: ignore[attr-defined]
+    if not new_id:
+        raise RuntimeError("INSERT không sinh id tự tăng")
+    return int(new_id)
+
+
+def execute_many(db: Session, sql: str, rows: Sequence[Mapping[str, Any]]) -> int:
+    """Chạy cùng một câu INSERT/UPDATE cho nhiều bộ tham số (executemany), trả số bộ."""
+    if not rows:
+        return 0
+    db.execute(text(sql), [_bind(row) for row in rows])
+    return len(rows)
+
+
+def in_params(name: str, values: Sequence[Any]) -> tuple[str, dict[str, Any]]:
+    """Dựng `IN (...)` với một tham số bind cho mỗi giá trị, chạy được trên mọi driver:
+
+        placeholders, params = in_params("id", [3, 5])
+        # placeholders == ":id_0, :id_1"; dùng: f"WHERE id IN ({placeholders})"
+
+    `values` rỗng thì trả `NULL` (IN (NULL) không khớp dòng nào) để câu SQL vẫn hợp lệ.
+    """
+    if not values:
+        return "NULL", {}
+    params = {f"{name}_{i}": value for i, value in enumerate(values)}
+    return ", ".join(f":{key}" for key in params), params
 
 
 def identifier(name: str, allowed: Sequence[str]) -> str:

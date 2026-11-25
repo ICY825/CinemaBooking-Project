@@ -17,11 +17,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.common.enums import AgeRating, SeatType, UserRole
-from app.core.database import SessionLocal, engine
+from app.core.database import SessionLocal, truncate_tables
 from app.core.security import hash_password
 from app.models import Auditorium, Base, Cinema, Genre, Movie, Seat, User
 
@@ -67,13 +67,7 @@ def get_or_create(db: Session, model, defaults: dict | None = None, **lookup):
 
 def reset(db: Session) -> None:
     """Xoá dữ liệu mọi bảng nghiệp vụ, giữ schema và bảng `alembic_version`."""
-    tables = [t.name for t in reversed(Base.metadata.sorted_tables)]
-    if engine.dialect.name == "postgresql":
-        joined = ", ".join(f'"{name}"' for name in tables)
-        db.execute(text(f"TRUNCATE TABLE {joined} RESTART IDENTITY CASCADE"))
-    else:
-        for name in tables:
-            db.execute(text(f'DELETE FROM "{name}"'))
+    truncate_tables(db.connection(), [t.name for t in Base.metadata.sorted_tables])
     db.commit()
 
 
@@ -121,6 +115,9 @@ def run(db: Session) -> None:
 
 
 def main() -> None:
+    # Console Windows mặc định cp1252, không in được tiếng Việt.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--reset", action="store_true", help="xoá toàn bộ dữ liệu rồi seed lại")
     args = parser.parse_args()
