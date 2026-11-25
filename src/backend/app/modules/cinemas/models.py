@@ -6,11 +6,11 @@ from sqlalchemy import ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.common.enums import SeatType, db_enum
-from app.common.mixins import SoftDeleteMixin, TimestampMixin
+from app.common.mixins import RowVersionMixin, SoftDeleteMixin, TimestampMixin
 from app.core.database import Base
 
 
-class Cinema(Base, TimestampMixin, SoftDeleteMixin):
+class Cinema(Base, TimestampMixin, RowVersionMixin, SoftDeleteMixin):
     __tablename__ = "cinemas"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -22,7 +22,7 @@ class Cinema(Base, TimestampMixin, SoftDeleteMixin):
     auditoriums: Mapped[list[Auditorium]] = relationship(back_populates="cinema")
 
 
-class Auditorium(Base, TimestampMixin, SoftDeleteMixin):
+class Auditorium(Base, TimestampMixin, RowVersionMixin, SoftDeleteMixin):
     __tablename__ = "auditoriums"
     __table_args__ = (UniqueConstraint("cinema_id", "name"),)
 

@@ -14,3 +14,9 @@ def expect(value: T | None, message: str = "Bản ghi liên quan không tồn t�
     if value is None:
         raise RuntimeError(message)
     return value
+
+
+def same_name(a: str, b: str) -> bool:
+    """So tên không phân biệt hoa thường, đúng cả chữ có dấu tiếng Việt. Không làm bằng
+    `lower()` trong SQL vì `lower()` của SQLite chỉ đổi chữ ASCII ("Đ" giữ nguyên)."""
+    return a.strip().casefold() == b.strip().casefold()

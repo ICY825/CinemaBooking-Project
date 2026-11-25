@@ -7,6 +7,14 @@ chuỗi để tránh gõ nhầm.
 
 from __future__ import annotations
 
+from datetime import timedelta, timezone
+
+
+# Giờ Việt Nam (UTC+7, không có giờ mùa hè). Dùng múi cố định thay cho ZoneInfo vì Windows không
+# có sẵn cơ sở dữ liệu múi giờ (cần gói tzdata). Chỉ dùng để quy đổi "hôm nay" theo giờ địa
+# phương; DB luôn lưu UTC (SPEC mục 1).
+LOCAL_TZ = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
+
 
 class PermissionCode:
     USER_MANAGE = "user.manage"

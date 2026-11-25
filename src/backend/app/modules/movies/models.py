@@ -9,7 +9,7 @@ from sqlalchemy import Column, ForeignKey, Integer, Numeric, String, Table, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.common.enums import AgeRating, db_enum
-from app.common.mixins import SoftDeleteMixin, TimestampMixin
+from app.common.mixins import RowVersionMixin, SoftDeleteMixin, TimestampMixin
 from app.core.database import Base
 
 
@@ -28,7 +28,7 @@ class Genre(Base):
     name: Mapped[str] = mapped_column(String(60), unique=True)
 
 
-class Movie(Base, TimestampMixin, SoftDeleteMixin):
+class Movie(Base, TimestampMixin, RowVersionMixin, SoftDeleteMixin):
     __tablename__ = "movies"
 
     id: Mapped[int] = mapped_column(primary_key=True)

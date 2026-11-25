@@ -1,3 +1,4 @@
-"""Danh mục phim. Chủ sở hữu `movies`, `genres`, `movie_genres`.
+"""Danh mục phim và thể loại. Chủ sở hữu `movies`, `genres`, `movie_genres`.
 
-Mới có model (schema đã tạo ở migration 0001); router/service/repository làm ở task 2.1."""
+Đọc công khai (lọc theo tên, thể loại, độ tuổi, trạng thái chiếu); CRUD cần quyền
+`catalog.manage` (task 2.1)."""

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from itertools import count
 
 from sqlalchemy.orm import Session
 
 from app.common.enums import UserRole
 from app.core.security import hash_password
-from app.models import Cinema, User
+from app.models import Auditorium, Cinema, Movie, Seat, Showtime, User
 
 
 PASSWORD = "Passw0rd!"
@@ -36,3 +38,36 @@ def make_user(
     db.add(user)
     db.commit()
     return user
+
+
+def make_movie(db: Session, title: str = "Phim Test", **kwargs) -> Movie:
+    movie = Movie(title=title, duration_minutes=kwargs.pop("duration_minutes", 120), **kwargs)
+    db.add(movie)
+    db.commit()
+    return movie
+
+
+def make_auditorium(
+    db: Session, cinema: Cinema, name: str = "Phòng 1", rows: str = "AB", cols: int = 3
+) -> Auditorium:
+    room = Auditorium(cinema_id=cinema.id, name=name)
+    room.seats = [Seat(row_label=r, col_number=c) for r in rows for c in range(1, cols + 1)]
+    db.add(room)
+    db.commit()
+    return room
+
+
+def make_showtime(
+    db: Session, movie: Movie, auditorium: Auditorium, *, starts_in: timedelta = timedelta(days=1)
+) -> Showtime:
+    starts_at = datetime.now(UTC) + starts_in
+    showtime = Showtime(
+        movie_id=movie.id,
+        auditorium_id=auditorium.id,
+        starts_at=starts_at,
+        ends_at=starts_at + timedelta(minutes=movie.duration_minutes),
+        base_price=Decimal("75000"),
+    )
+    db.add(showtime)
+    db.commit()
+    return showtime

@@ -17,13 +17,24 @@ from app.middleware import (
 )
 from app.modules.audit_logs.router import router as audit_logs_router
 from app.modules.auth.router import router as auth_router
+from app.modules.cinemas.router import auditoriums_router
 from app.modules.cinemas.router import router as cinemas_router
+from app.modules.movies.router import genres_router
+from app.modules.movies.router import router as movies_router
 from app.modules.users.router import router as users_router
 
 
 API_PREFIX = "/api/v1"
 
-API_ROUTERS = (auth_router, users_router, audit_logs_router, cinemas_router)
+API_ROUTERS = (
+    auth_router,
+    users_router,
+    audit_logs_router,
+    cinemas_router,
+    auditoriums_router,
+    movies_router,
+    genres_router,
+)
 
 logger = logging.getLogger(__name__)
 

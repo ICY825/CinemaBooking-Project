@@ -34,3 +34,8 @@ def login(client: TestClient) -> Callable[[User], dict[str, str]]:
         return {"Authorization": f"Bearer {res.json()['access_token']}"}
 
     return _login
+
+
+@pytest.fixture
+def admin_headers(make_user, login) -> dict[str, str]:
+    return login(make_user(UserRole.ADMIN))
