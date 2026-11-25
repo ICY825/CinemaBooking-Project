@@ -4,7 +4,7 @@ Hệ thống quản lý rạp chiếu phim: phim, suất chiếu, sơ đồ gh�
 Backend dùng **Python + FastAPI**, kiến trúc modular monolith với micro ORM (xem [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
 Kế hoạch và thiết kế nằm trong [docs/PLAN.md](docs/PLAN.md); tiến độ theo dõi trong `docs/Cinema_Booking_Master_Plan.xlsx`.
 
-## Chạy bằng Docker (Postgres + Redis + MailHog + Nginx)
+## Chạy bằng Docker (MySQL + Redis + MailHog + Nginx)
 
 ```bash
 cp .env.example .env        # rồi đổi JWT_SECRET_KEY
@@ -26,17 +26,28 @@ Trang đăng nhập có sẵn nút điền nhanh các tài khoản này.
 Xoá sạch dữ liệu và seed lại: `docker compose down -v && docker compose up -d --build`.
 Có `make` thì dùng `make up` / `make reseed` / `make logs` (xem `make help` cho danh sách đầy đủ).
 
-## Chạy local (SQLite, không cần Docker)
+## Chạy local với MySQL cài trên máy (không cần Docker)
+
+1. Tạo database và user `cinema`: mở `src/backend/scripts/mysql_init.sql` trong MySQL Workbench (đăng nhập root) rồi bấm Execute, hoặc `mysql -u root -p < src/backend/scripts/mysql_init.sql`.
+2. Chạy backend:
 
 ```bash
 cd src/backend
 python -m venv .venv
 .venv/Scripts/activate          # Linux/macOS: source .venv/bin/activate
 pip install -r requirements-dev.txt
-cp .env.example .env            # RATE_LIMIT_ENABLED=false vì không có Redis
+cp .env.example .env            # đổi JWT_SECRET_KEY; RATE_LIMIT_ENABLED=false vì không có Redis
 alembic upgrade head
 python scripts/seed.py
-uvicorn app.main:app --reload
+uvicorn app.main:app --reload   # http://localhost:8000/docs
+```
+
+## Test API bằng Postman
+
+Import `postman/CinemaBooking.postman_collection.json` (biến `baseUrl` mặc định `http://localhost:8000`), rồi bấm **Run** cả collection. Thư mục `6. Kết thúc phiên` đổi mật khẩu rồi đăng xuất, nên luôn để chạy cuối. Chạy bằng dòng lệnh:
+
+```bash
+npx -y newman@6 run postman/CinemaBooking.postman_collection.json --env-var baseUrl=http://localhost:8000
 ```
 
 ## Test
@@ -44,7 +55,8 @@ uvicorn app.main:app --reload
 ```bash
 cd src/backend
 pytest                                              # SQLite in-memory, không cần DB ngoài
-TEST_DATABASE_URL=postgresql+psycopg://... pytest   # cùng bộ test, chạy trên Postgres thật
+TEST_DATABASE_URL=mysql+pymysql://cinema:cinema_dev_pw@127.0.0.1:3306/cinema_booking_test pytest
+                                                    # cùng bộ test, chạy trên MySQL thật
 pytest --cov=app --cov-report=term-missing          # kèm coverage
 ruff check . && ruff format --check . && mypy app   # lint + type check
 ```
@@ -65,10 +77,11 @@ alembic upgrade head
 
 ```text
 .
-├── docker-compose.yml          # postgres, redis, api, nginx, mailhog
+├── docker-compose.yml          # mysql, redis, api, nginx, mailhog
 ├── Makefile
 ├── .env.example                # cấu hình compose (cổng, JWT_SECRET_KEY)
 ├── infrastructure/nginx/       # reverse proxy
+├── infrastructure/mysql/init/  # tạo DB test khi khởi tạo container MySQL
 ├── docs/                       # PRD, SPEC, ERD, USE_CASES, ARCHITECTURE, PLAN
 └── src/
     ├── frontend/                # AngularJS 1.8, không cần bước build
@@ -85,7 +98,7 @@ alembic upgrade head
         │   └── modules/         # mỗi domain: models, schemas, repository, service,
         │                        # router, permissions, exceptions
         ├── migrations/          # Alembic
-        ├── scripts/             # seed.py, create_admin.py
+        ├── scripts/             # seed.py, create_admin.py, mysql_init.sql
         └── tests/{unit,integration}/
 ```
 
@@ -111,3 +124,6 @@ Sơ đồ viết bằng Mermaid: xem được trên GitHub/GitLab, hoặc trong 
 | 1.3 | Auth JWT access/refresh, logout thu hồi token, quên/đặt lại mật khẩu, RBAC 3 vai trò, `row_version`, audit log + tra cứu | Xong, 41 test backend |
 | 1.4 | UI: đăng nhập, đăng ký, quên/đặt lại mật khẩu, hồ sơ, đổi mật khẩu, quản lý tài khoản, layout 3 vai trò | Xong, E2E 18 bước |
 | 1.5 | Tái cấu trúc backend theo modular monolith + micro ORM (`app/common/db.py`), envelope lỗi thống nhất, request id, rate limit, CI | Xong |
+| — | Đổi CSDL sang MySQL 8 (ADR-008) | Xong, test trên SQLite và MySQL |
+| 2.1 | API phim + thể loại: lọc, tìm kiếm, phân trang, CRUD admin | Xong (backend), 55 test, Postman |
+| 2.2 | API rạp, phòng chiếu, template sơ đồ ghế | Xong (backend), 55 test, Postman |

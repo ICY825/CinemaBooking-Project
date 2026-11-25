@@ -37,7 +37,7 @@ Tiến độ (trạng thái, % hoàn thành) vẫn cập nhật trong file Excel
 |---|---|---|
 | ASP.NET Core | **FastAPI** (Python 3.11), Pydantic v2 | Tự sinh OpenAPI/Swagger tại `/docs` |
 | EF Core migration | **SQLAlchemy 2.0 + Alembic** | |
-| SQL Server / PostgreSQL | **PostgreSQL 16** | Test tự động chạy trên SQLite in-memory |
+| SQL Server / PostgreSQL / MySQL | **MySQL 8** (InnoDB, utf8mb4) | Đổi từ PostgreSQL ngày 25/11/2026 theo yêu cầu (ADR-008). Test tự động chạy trên SQLite in-memory và MySQL thật |
 | Cache | **Redis 7** | Pub/sub trạng thái ghế, rate limit, cache dashboard |
 | Job nền | **Celery + Redis** (worker + beat) | Nhả ghế hết hạn, gửi email, render PDF |
 | QuestPDF | **ReportLab** + `qrcode` | Vé, hoá đơn, báo cáo |
@@ -113,15 +113,15 @@ Mọi bảng có `created_at`/`updated_at`. Các bảng hay bị sửa đồng t
 - **Giữ ghế là một câu UPDATE có điều kiện, chạy trong một transaction:**
   ```sql
   UPDATE showtime_seats
-     SET status='held', reservation_id=:rid, held_until=now()+interval '10 min', row_version=row_version+1
-   WHERE showtime_id=:sid AND seat_id = ANY(:seat_ids)
-     AND (status='available' OR (status='held' AND held_until < now()));
+     SET status='held', reservation_id=:rid, held_until=:hold_until, row_version=row_version+1
+   WHERE showtime_id=:sid AND seat_id IN (:seat_id_0, :seat_id_1, ...)   -- sql.in_params
+     AND (status='available' OR (status='held' AND held_until < :now));
   ```
-  Nếu số dòng bị ảnh hưởng nhỏ hơn số ghế yêu cầu thì rollback toàn bộ và trả `409 SEAT_TAKEN`. Postgres khoá theo dòng nên hai request tranh cùng một ghế thì chỉ một request thắng.
+  Nếu số dòng bị ảnh hưởng nhỏ hơn số ghế yêu cầu thì rollback toàn bộ và trả `409 SEAT_TAKEN`. InnoDB (MySQL) khoá theo dòng nên hai request tranh cùng một ghế thì chỉ một request thắng. `:now` và `:hold_until` (= now + `SEAT_HOLD_MINUTES`) tính ở Python theo UTC để câu SQL chạy giống nhau trên MySQL và SQLite. Câu UPDATE luôn đổi `status`, nên số dòng MySQL trả về (số dòng thực sự thay đổi) đúng bằng số ghế giữ được.
 - Database là nơi quyết định cuối cùng. Redis chỉ làm các việc phụ: (a) có thể thêm `SET NX` để từ chối sớm khi quá tải, (b) pub/sub đẩy trạng thái ghế lên WebSocket, (c) rate limit. Vì vậy Redis có sập thì vẫn không bán trùng ghế.
 - Khi thanh toán xong: `UPDATE ... SET status='sold' WHERE reservation_id=:rid AND held_until >= now()`. Nếu lúc đó ghế đã hết hạn giữ, đơn chuyển sang trạng thái hoàn tiền tự động.
 - Celery beat chạy mỗi 30 giây: nhả các ghế `held` đã quá hạn và chuyển đơn sang `expired`. Job này có chạy chậm cũng không sao, vì câu UPDATE ở trên đã coi ghế hết hạn là ghế trống.
-- Test 4.4: 50 luồng cùng giữ một ghế thì đúng 1 luồng thành công, 49 luồng nhận 409. Chạy trên Postgres thật (docker), không chạy trên SQLite.
+- Test 4.4: 50 luồng cùng giữ một ghế thì đúng 1 luồng thành công, 49 luồng nhận 409. Chạy trên MySQL thật, không chạy trên SQLite.
 
 ### 5.2 Định giá (yêu cầu 2)
 
@@ -209,7 +209,7 @@ Vượt ngưỡng thì trả `429` kèm header `Retry-After`.
 | 8 | 09–11/11 | 8.1–8.3 | Rà soát bảo mật, load test k6, E2E |
 | 9 | 12–20/11 | 9.1–9.3 | CI/CD, deploy demo, tài liệu + Postman, video demo → **M3** |
 
-**Trạng thái hiện tại (28/09):** tuần 1 đã xong (1.1–1.5, xem mục 9 bên dưới cho phần 1.5). Xem `README.md` để chạy, `docs/` cho tài liệu.
+**Trạng thái hiện tại (25/11):** tuần 1 đã xong (1.1–1.5); task 2.1, 2.2 xong phần backend (xem mục 10). Từ 25/11 chỉ làm backend, kiểm thử API bằng pytest + Postman (không làm thêm frontend). Xem `README.md` để chạy, `docs/` cho tài liệu.
 
 ---
 
@@ -227,7 +227,7 @@ Vượt ngưỡng thì trả `429` kèm header `Retry-After`.
 |---|---|
 | Chỉ một người làm (mọi task giao "Đạt"), dễ trễ | Giữ phạm vi M1 tối thiểu; combo/voucher (4.3) và thành viên (6.3) có thể lùi nếu chậm |
 | Sandbox cổng thanh toán không ổn định khi demo | Provider `mock` bật bằng biến môi trường |
-| Test đồng thời trên SQLite không phản ánh đúng thực tế | Test 4.4 và k6 bắt buộc chạy trên Postgres trong docker |
+| Test đồng thời trên SQLite không phản ánh đúng thực tế | Test 4.4 và k6 bắt buộc chạy trên MySQL thật |
 | Lệch múi giờ giữa server và suất chiếu | Lưu UTC; hiển thị theo `Asia/Ho_Chi_Minh` |
 
 ---
@@ -258,3 +258,21 @@ Mục tiêu: bám theo cấu trúc một repo tham khảo (FastAPI modular monol
 - `docs/postman/CinemaBooking.postman_collection.json` đã chuyển thành `postman/` ở gốc repo và được `.gitignore` (không commit) — nếu muốn chia sẻ collection cho người chấm/nhóm thì cần bỏ ignore hoặc đính kèm riêng.
 - Chưa thêm Celery worker/beat vào compose (vẫn để comment "task 3.4").
 - Task 2.1 (phim), 2.2 (rạp/phòng/sơ đồ ghế) là bước tiếp theo hợp lý: đã có sẵn `models.py` cho `movies`, khung `cinemas` đã có router đọc-only, chỉ cần thêm repository/service/router CRUD theo đúng mẫu của `users`/`cinemas`.
+
+### Đổi CSDL sang MySQL 8 + task 2.1, 2.2 (backend) — 25/11/2026
+
+Phạm vi từ ngày này: **chỉ backend**, kiểm thử API bằng pytest và Postman collection (Newman). Frontend AngularJS giữ nguyên, không phát triển thêm.
+
+**Đổi PostgreSQL → MySQL 8 (ADR-008):**
+- Driver PyMySQL (+ `cryptography` cho xác thực `caching_sha2_password`). Phiên MySQL ép `time_zone = '+00:00'` (`app/core/database.py::engine_options`), dùng chung cho app, Alembic và test.
+- Micro ORM: thêm `insert()` (lấy `lastrowid`, thay `RETURNING`), `execute_many()`, `in_params()` (thay `= ANY(:ids)`); chuẩn hoá tham số bind (datetime có múi giờ → UTC naive, Decimal → chuỗi, Enum → value); đọc cột TIME dạng `timedelta`. LIKE dùng `ESCAPE '!'`; cột trùng từ khoá (`before`) bọc backtick.
+- Migration 0001: downgrade chỉ xoá bảng (MySQL không cho xoá index mà khoá ngoại đang dùng). Đã chạy `upgrade → downgrade base → upgrade → alembic check` trên MySQL 8.0.45 và SQLite.
+- `docker-compose.yml`: service `mysql` (mysql:8.4, cổng máy 3307); `infrastructure/mysql/init/` tạo DB test; CI chạy test trên MySQL 8.4. `src/backend/scripts/mysql_init.sql` tạo DB + user cho MySQL cài trên máy.
+
+**Task 2.1 — phim, thể loại:** `GET /movies` (lọc `q`, `genre_id`, `age_rating`, `status` = now_showing/coming_soon/ended theo ngày giờ Việt Nam; sắp xếp; phân trang), `GET /movies/{id}`, CRUD admin (PATCH có `row_version`, DELETE xoá mềm, chặn khi còn suất chưa chiếu); `GET/POST /genres`, `PATCH/DELETE /genres/{id}`. Migration `0003` thêm `row_version` cho `movies`, `cinemas`, `auditoriums`.
+
+**Task 2.2 — rạp, phòng, sơ đồ ghế:** CRUD rạp và phòng (xoá mềm; xoá rạp kéo theo phòng; chặn khi còn suất chưa chiếu); `GET /auditoriums/{id}/seat-map` (công khai, nhóm theo hàng, đếm theo loại ghế); `PUT /auditoriums/{id}/seats` nhận `seats` (danh sách tường minh, cho phòng có lối đi) hoặc `layout` (sinh tự động). Lưu sơ đồ theo kiểu đồng bộ: ghế cùng vị trí giữ id, ghế bỏ khỏi template chỉ bị tắt (`is_active = 0`) vì có thể nằm trong vé cũ; kiểm `row_version` của phòng.
+
+**Kiểm chứng:** 55/55 test pass trên SQLite và trên MySQL 8.0.45 thật; ruff, mypy sạch; Postman collection 57 request / 144 assertion pass bằng Newman với API chạy trên MySQL (chạy lặp lại 2 lần vẫn pass).
+
+**Còn treo:** seed ≥ 2.000 bản ghi (task 2.4); chưa chạy thử compose với MySQL bằng Docker (Docker Desktop chưa bật trên máy dev; `docker compose config` hợp lệ); xoá rạp chưa kiểm tra nhân viên đang được gán vào rạp đó.

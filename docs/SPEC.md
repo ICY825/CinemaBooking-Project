@@ -95,16 +95,16 @@ Mọi lỗi có dạng:
 - **Giữ ghế là một câu UPDATE có điều kiện, chạy trong một transaction:**
   ```sql
   UPDATE showtime_seats
-     SET status='held', reservation_id=:rid, held_until=now()+interval '10 min', row_version=row_version+1
-   WHERE showtime_id=:sid AND seat_id = ANY(:seat_ids)
-     AND (status='available' OR (status='held' AND held_until < now()));
+     SET status='held', reservation_id=:rid, held_until=:hold_until, row_version=row_version+1
+   WHERE showtime_id=:sid AND seat_id IN (:seat_id_0, :seat_id_1, ...)   -- sql.in_params
+     AND (status='available' OR (status='held' AND held_until < :now));
   ```
-  Nếu số dòng bị ảnh hưởng nhỏ hơn số ghế yêu cầu thì rollback toàn bộ và trả `409 SEAT_TAKEN`. Postgres khoá theo dòng nên hai request tranh cùng một ghế thì chỉ một request thắng.
+  Nếu số dòng bị ảnh hưởng nhỏ hơn số ghế yêu cầu thì rollback toàn bộ và trả `409 SEAT_TAKEN`. InnoDB (MySQL) khoá theo dòng nên hai request tranh cùng một ghế thì chỉ một request thắng. `:now` và `:hold_until` (= now + `SEAT_HOLD_MINUTES`) tính ở Python theo UTC để câu SQL chạy giống nhau trên MySQL và SQLite. Câu UPDATE luôn đổi `status`, nên số dòng MySQL trả về (số dòng thực sự thay đổi) đúng bằng số ghế giữ được.
 - Database là nơi quyết định cuối cùng. Redis chỉ làm các việc phụ: (a) có thể thêm `SET NX` để từ chối sớm khi quá tải, (b) pub/sub đẩy trạng thái ghế lên WebSocket, (c) rate limit. Vì vậy Redis có sập thì vẫn không bán trùng ghế.
 - Khi thanh toán xong: `UPDATE ... SET status='sold' WHERE reservation_id=:rid AND held_until >= now()`. Nếu lúc đó ghế đã hết hạn giữ, đơn chuyển sang trạng thái hoàn tiền tự động.
 - Celery beat chạy mỗi 30 giây: nhả các ghế `held` đã quá hạn và chuyển đơn sang `expired`. Job này có chạy chậm cũng không sao, vì câu UPDATE ở trên đã coi ghế hết hạn là ghế trống.
 - Tối đa 8 ghế mỗi đơn (PRD F5.2). Không bán cho suất đã bắt đầu hoặc đã huỷ (PRD BR4).
-- Test 4.4: 50 luồng cùng giữ một ghế thì đúng 1 luồng thành công, 49 luồng nhận 409. Chạy trên Postgres thật, không chạy trên SQLite.
+- Test 4.4: 50 luồng cùng giữ một ghế thì đúng 1 luồng thành công, 49 luồng nhận 409. Chạy trên MySQL thật, không chạy trên SQLite.
 
 ## 7. Định giá — SP-04 (Planned, task 3.2)
 
@@ -155,9 +155,10 @@ Mọi lỗi có dạng:
 | | `GET/POST /users`, `GET/PATCH /users/{id}` | `user.manage` | Implemented |
 | Audit | `GET /audit-logs` | `audit.read` | Implemented |
 | Cinemas | `GET /cinemas` | public | Implemented |
-| | CRUD cinemas/auditoriums, `GET /auditoriums/{id}/seat-map`, `PUT /auditoriums/{id}/seats` (template sơ đồ ghế) | `catalog.manage` | Planned (2.2) |
-| Movies | `GET /movies`, `GET /movies/{id}` | public | Planned (2.1) |
-| | `POST/PATCH/DELETE /movies/{id}` | `catalog.manage` | Planned (2.1) |
+| | `GET /cinemas/{id}`, `GET /cinemas/{id}/auditoriums`, `GET /auditoriums/{id}`, `GET /auditoriums/{id}/seat-map` | public | Implemented (2.2) |
+| | `POST /cinemas`, `PATCH/DELETE /cinemas/{id}`, `POST /cinemas/{id}/auditoriums`, `PATCH/DELETE /auditoriums/{id}`, `PUT /auditoriums/{id}/seats` (template sơ đồ ghế) | `catalog.manage` | Implemented (2.2) |
+| Movies | `GET /movies?q&genre_id&age_rating&status&sort`, `GET /movies/{id}`, `GET /genres` | public | Implemented (2.1) |
+| | `POST /movies`, `PATCH/DELETE /movies/{id}`, `POST /genres`, `PATCH/DELETE /genres/{id}` | `catalog.manage` | Implemented (2.1) |
 | Showtimes | `GET /showtimes?movie&cinema&date&format`, `GET /showtimes/{id}/seats` | public | Planned (3.1) |
 | | CRUD showtimes, price rules | `showtime.manage` | Planned (3.1–3.2) |
 | Booking | `POST /reservations` (giữ ghế), `POST /reservations/{id}/checkout`, `POST /reservations/{id}/cancel`, `POST /tickets/{id}/exchange` | khách / nhân viên | Planned (4.x, 5.3) |
@@ -177,6 +178,6 @@ Mọi lỗi có dạng:
   | Mức | Nội dung | Chạy |
   |---|---|---|
   | Unit | micro ORM, JWT/bcrypt, bảng quyền, middleware (request id, envelope lỗi, rate limit với Redis giả) | `pytest tests/unit` |
-  | Integration | API qua `TestClient` với DB thật: auth, tài khoản, khoá lạc quan, audit, rạp | `pytest` (SQLite) và `TEST_DATABASE_URL=... pytest` (Postgres) |
+  | Integration | API qua `TestClient` với DB thật: auth, tài khoản, khoá lạc quan, audit, rạp, phòng, sơ đồ ghế, phim, thể loại | `pytest` (SQLite) và `TEST_DATABASE_URL=... pytest` (MySQL) |
   | API end-to-end | Postman collection qua Nginx | `make api-test` |
   | Tải | k6: 200 VU giữ ghế cùng suất | task 8.2 |

@@ -101,7 +101,7 @@ Yêu cầu cốt lõi: **mỗi ghế của một suất chiếu chỉ bán đư�
 | NFR3 | Rate limit API đặt vé: 10 lần/phút/người; đăng nhập: 10 lần/phút/IP; quên mật khẩu: 5 lần/15 phút/IP | Redis, trả 429 + `Retry-After` |
 | NFR4 | Bảo mật | bcrypt, JWT ngắn hạn, RBAC, CORS whitelist, secret lấy từ biến môi trường, audit log |
 | NFR5 | In vé và hoá đơn PDF | ReportLab trong worker |
-| NFR6 | Triển khai một lệnh | Docker Compose: postgres, redis, api, worker, nginx, mailhog |
+| NFR6 | Triển khai một lệnh | Docker Compose: mysql, redis, api, worker, nginx, mailhog |
 | NFR7 | Giao diện tiếng Việt, dùng được trên điện thoại | AngularJS, layout responsive |
 
 ## 7. Màn hình chính

@@ -18,21 +18,21 @@ Cinema Booking quản lý một chuỗi rạp: phim, phòng và sơ đồ ghế,
 
 | # | Mục tiêu | Tình huống | Thước đo | Ưu tiên |
 |---|---|---|---|---|
-| Q1 | **Không bán trùng ghế** | nhiều người cùng giữ một ghế lúc mở bán | đúng một request thắng, còn lại `409`; test 50 luồng trên Postgres (task 4.4) | 1 |
+| Q1 | **Không bán trùng ghế** | nhiều người cùng giữ một ghế lúc mở bán | đúng một request thắng, còn lại `409`; test 50 luồng trên MySQL (task 4.4) | 1 |
 | Q2 | **Phân quyền đúng vai trò và phạm vi** | gọi API ngoài vai trò, nhân viên thao tác rạp khác | `401/403` cho 100% API cần quyền; nhân viên chỉ thấy rạp mình (PRD BR5) | 1 |
 | Q3 | **Toàn vẹn và truy vết** | lỗi giữa chừng, hai admin sửa cùng lúc | rollback trọn transaction; `row_version` cũ trả `409`; mọi thao tác ghi của admin/nhân viên có `audit_logs` cùng transaction | 1 |
 | Q4 | **Không lộ dữ liệu nhạy cảm** | ghi log, audit, lỗi validate | không log mật khẩu/token; audit bỏ `password_hash`, `token_version`; lỗi 422 không trả lại `input` | 1 |
 | Q5 | **Chịu tải khi mở bán** | 200 người dùng ảo đặt vé | p95 < 500 ms (PRD NFR2, đo bằng k6 ở task 8.2) | 2 |
 | Q6 | **Dễ bảo trì theo module** | thêm module mới (phim, suất chiếu...) | không sửa module khác; chiều phụ thuộc router → service → repository | 2 |
-| Q7 | **Bàn giao kiểm chứng được** | nghiệm thu | CI: ruff + mypy + test trên SQLite và Postgres + coverage ≥ 80% + smoke test Compose | 2 |
+| Q7 | **Bàn giao kiểm chứng được** | nghiệm thu | CI: ruff + mypy + test trên SQLite và MySQL + coverage ≥ 80% + smoke test Compose | 2 |
 
 ## 2. Ràng buộc
 
 | # | Ràng buộc | Hệ quả |
 |---|---|---|
-| C1 | Stack: FastAPI + SQLAlchemy 2 (sync) + PostgreSQL 16 + Redis 7 + AngularJS 1.8 + Nginx + Docker Compose | đổi stack phải có ADR |
-| C2 | PostgreSQL là nơi lưu dữ liệu gốc; [ERD](ERD.md) là hợp đồng schema; mọi thay đổi schema đi qua Alembic | không sửa DB bằng tay |
-| C3 | Test tự động chạy được không cần Docker (SQLite in-memory) và trên Postgres thật (CI) | SQL tay phải chạy được trên cả hai (ADR-003) |
+| C1 | Stack: FastAPI + SQLAlchemy 2 (sync) + MySQL 8 + Redis 7 + AngularJS 1.8 + Nginx + Docker Compose | đổi stack phải có ADR |
+| C2 | MySQL là nơi lưu dữ liệu gốc; [ERD](ERD.md) là hợp đồng schema; mọi thay đổi schema đi qua Alembic | không sửa DB bằng tay |
+| C3 | Test tự động chạy được không cần Docker (SQLite in-memory) và trên MySQL thật (CI) | SQL tay phải chạy được trên cả hai (ADR-003) |
 | C4 | Frontend không truy cập DB/Redis; mọi quyền kiểm ở backend | UI ẩn nút chỉ để tiện, không phải lớp bảo vệ |
 | C5 | Giao diện tiếng Việt, giờ `Asia/Ho_Chi_Minh`, tiền VND | DB lưu UTC, tiền `NUMERIC(12,2)` |
 | C6 | Một người thực hiện, 9 tuần (PLAN) | ưu tiên M1; combo/voucher, thành viên có thể lùi |
@@ -68,7 +68,7 @@ flowchart LR
 
 ## 4. Chiến lược giải pháp
 
-**Một câu:** *modular monolith FastAPI giữ toàn bộ nghiệp vụ và transaction, PostgreSQL quyết định cuối cùng chuyện ghế trống hay không, Redis chỉ làm việc phụ (rate limit, realtime, cache, hàng đợi), mọi hệ thống ngoài đi qua adapter.*
+**Một câu:** *modular monolith FastAPI giữ toàn bộ nghiệp vụ và transaction, MySQL quyết định cuối cùng chuyện ghế trống hay không, Redis chỉ làm việc phụ (rate limit, realtime, cache, hàng đợi), mọi hệ thống ngoài đi qua adapter.*
 
 | Mục tiêu | Chiến lược | Ở đâu |
 |---|---|---|
@@ -91,9 +91,9 @@ flowchart LR
         direction TB
         nginx["Nginx<br/><i>[Implemented]</i><br/>phục vụ SPA, chuyển tiếp /api, sinh X-Request-ID"]
         web["AngularJS SPA<br/><i>[Implemented — tuần 1]</i><br/>layout 3 vai trò, tài khoản, hồ sơ"]
-        api["FastAPI API<br/><i>[Implemented — auth, users, audit, cinemas]</i><br/>xác thực, phân quyền, nghiệp vụ, transaction"]
+        api["FastAPI API<br/><i>[Implemented — auth, users, audit, cinemas, movies]</i><br/>xác thực, phân quyền, nghiệp vụ, transaction"]
         worker["Celery worker + beat<br/><i>[Proposed — task 3.4]</i><br/>nhả ghế hết hạn, email, PDF"]
-        db[("PostgreSQL 16<br/><i>[Implemented]</i><br/>16 bảng, Alembic")]
+        db[("MySQL 8<br/><i>[Implemented]</i><br/>16 bảng, Alembic")]
         redis[("Redis 7<br/><i>[Implemented — rate limit]</i><br/>rate limit; sau: pub/sub ghế, cache, broker")]
         mailhog["MailHog<br/><i>[Implemented]</i>"]
     end
@@ -116,7 +116,7 @@ flowchart LR
 - **Nginx:** điểm vào duy nhất. SPA và API cùng origin nên không cần CORS. Giữ `X-Request-ID` của client hoặc sinh mới, ghi đè `X-Forwarded-For` để client không giả IP. Có IP tĩnh trong mạng Compose, API chỉ tin `X-Forwarded-For` từ IP này.
 - **AngularJS SPA:** hiển thị, điều hướng, route guard theo vai trò (chỉ để tiện). Không có bước build: thư viện nằm trong `src/frontend/vendor/`.
 - **FastAPI API:** nơi duy nhất đọc/ghi dữ liệu nghiệp vụ.
-- **PostgreSQL:** dữ liệu gốc, audit, trạng thái ghế.
+- **MySQL (InnoDB):** dữ liệu gốc, audit, trạng thái ghế. Phiên kết nối ép UTC.
 - **Redis:** rate limit (đã có). Theo kế hoạch còn làm pub/sub trạng thái ghế, cache dashboard và broker Celery; Redis sập thì không bán trùng ghế vì DB mới là nơi quyết định.
 
 ### 5.2 C4 Level 3 — bên trong FastAPI API
@@ -124,7 +124,7 @@ flowchart LR
 ```mermaid
 flowchart TB
     client["Nginx / TestClient"]
-    db[("PostgreSQL / SQLite")]
+    db[("MySQL / SQLite")]
     redis[("Redis")]
 
     subgraph api["FastAPI API"]
@@ -199,7 +199,7 @@ sequenceDiagram
   participant UI as Web (AngularJS)
   participant API as FastAPI
   participant R as Redis
-  participant DB as PostgreSQL
+  participant DB as MySQL
   participant PG as Cổng thanh toán
   participant W as Worker (Celery)
 
@@ -254,7 +254,7 @@ sequenceDiagram
 sequenceDiagram
   participant B as Celery beat (mỗi 30s)
   participant W as Worker
-  participant DB as PostgreSQL
+  participant DB as MySQL
   participant R as Redis
 
   B->>W: release_expired_holds
@@ -272,7 +272,7 @@ sequenceDiagram
   actor NV as Nhân viên
   participant UI as Web (camera)
   participant API as FastAPI
-  participant DB as PostgreSQL
+  participant DB as MySQL
 
   NV->>UI: Quét QR "CB1.<code>.<sig>"
   UI->>API: POST /checkin {qr}
@@ -295,7 +295,7 @@ sequenceDiagram
   actor A as Admin
   participant N as Nginx
   participant API as FastAPI
-  participant DB as PostgreSQL
+  participant DB as MySQL
 
   A->>N: PATCH /api/v1/users/5 {is_active:false, row_version:3}
   N->>API: + X-Request-ID, X-Forwarded-For
@@ -318,7 +318,7 @@ sequenceDiagram
 |---|---|---|
 | Dev / demo | `docker compose up -d --build` | api tự chạy `alembic upgrade head` + `scripts/seed.py` rồi uvicorn `--reload`; mã nguồn mount vào container |
 | Local không Docker | `uvicorn app.main:app` với `src/backend/.env` (SQLite, `RATE_LIMIT_ENABLED=false`) | để sửa nhanh; không có Redis/MailHog |
-| CI | GitHub Actions `.github/workflows/ci.yaml` | lint → test (SQLite + Postgres) → migration lên/xuống → smoke Compose |
+| CI | GitHub Actions `.github/workflows/ci.yaml` | lint → test (SQLite + MySQL) → migration lên/xuống → smoke Compose |
 | Production | chưa có | cần HTTPS, secret quản lý ngoài repo, worker tách beat |
 
 ## 8. Khái niệm xuyên suốt
@@ -338,19 +338,20 @@ sequenceDiagram
 | ADR | Quyết định | Trạng thái |
 |---|---|---|
 | ADR-001 | **Modular monolith** theo `app/modules/<domain>/` (router → service → repository), mỗi bảng một module sở hữu. Không tách microservice: một người làm, một DB, transaction cần xuyên nhiều bảng (giữ ghế + đơn + thanh toán) | Accepted 25/09/2026 |
-| ADR-002 | **PostgreSQL là nơi quyết định**, Alembic quản lý schema. Enum lưu VARCHAR để thêm giá trị không cần `ALTER TYPE` và để chạy được trên SQLite trong test | Accepted 25/09/2026 |
-| ADR-003 | **Micro ORM kiểu Dapper** cho mọi module (`app/common/db.py`): SQL viết tay chạy qua SQLAlchemy `text()` với tham số bind, kết quả map sang dataclass bất biến; không dùng query/unit-of-work của ORM trong code nghiệp vụ. Vẫn dùng engine/`Session`/transaction của SQLAlchemy nên không đổi stack; model ORM chỉ còn cho Alembic, seed và test factory. Lý do: câu giữ ghế, check-in, báo cáo cần SQL tường minh (UPDATE có điều kiện, `RETURNING`, GROUP BY) và dễ đọc lại khi review. Hệ quả: repository tự đặt `updated_at`, tên cột động phải qua allowlist, SQL phải chạy được trên cả SQLite và Postgres (CI chạy test trên cả hai) | Accepted 28/09/2026 — Implemented cho auth, users, audit_logs, cinemas |
+| ADR-002 | ~~**PostgreSQL là nơi quyết định**~~ (thay bởi ADR-008), Alembic quản lý schema. Enum lưu VARCHAR để thêm giá trị không cần `ALTER TYPE` và để chạy được trên SQLite trong test | Superseded 25/11/2026 |
+| ADR-003 | **Micro ORM kiểu Dapper** cho mọi module (`app/common/db.py`): SQL viết tay chạy qua SQLAlchemy `text()` với tham số bind, kết quả map sang dataclass bất biến; không dùng query/unit-of-work của ORM trong code nghiệp vụ. Vẫn dùng engine/`Session`/transaction của SQLAlchemy nên không đổi stack; model ORM chỉ còn cho Alembic, seed và test factory. Lý do: câu giữ ghế, check-in, báo cáo cần SQL tường minh (UPDATE có điều kiện, GROUP BY) và dễ đọc lại khi review. Hệ quả: repository tự đặt `updated_at`, tên cột động phải qua allowlist, SQL phải chạy được trên cả SQLite và MySQL (CI chạy test trên cả hai) | Accepted 28/09/2026 — Implemented cho auth, users, audit_logs, cinemas, movies |
 | ADR-004 | **JWT access/refresh + `token_version`** thay cho bảng phiên: thu hồi tức thì bằng một phép tăng số, không cần lưu từng token | Accepted 25/09/2026 |
 | ADR-005 | **Giữ ghế bằng UPDATE có điều kiện trên `showtime_seats`**, không dùng khoá Redis làm nguồn sự thật (SPEC mục 6) | Accepted 25/09/2026 — Proposed (task 4.2) |
 | ADR-006 | **Envelope lỗi thống nhất + X-Request-ID** cho mọi response lỗi, kể cả 429 từ middleware | Accepted 28/09/2026 |
 | ADR-007 | **AngularJS 1.8 không có bước build**, Nginx phục vụ tĩnh: tận dụng prototype sơ đồ ghế có sẵn, không cần Node trong môi trường chạy | Accepted 25/09/2026 |
+| ADR-008 | **MySQL 8 (InnoDB, utf8mb4) là nơi quyết định**, thay PostgreSQL theo yêu cầu. Alembic quản lý schema, enum vẫn lưu VARCHAR. Hệ quả cho SQL tay: không `RETURNING` (dùng `sql.insert` lấy `lastrowid`), không `= ANY(:ids)` (dùng `sql.in_params`), LIKE `ESCAPE '!'`, cột trùng từ khoá bọc backtick, phiên ép `time_zone='+00:00'`; `rowcount` của MySQL là số dòng thực sự đổi nên UPDATE có điều kiện luôn đổi ít nhất một cột. SQLite vẫn dùng cho test nhanh; CI chạy cùng bộ test trên MySQL 8.4 | Accepted 25/11/2026 |
 
 ## 10. Rủi ro và nợ kỹ thuật
 
 | Rủi ro | Ảnh hưởng | Giảm thiểu |
 |---|---|---|
-| Test đồng thời trên SQLite không phản ánh Postgres | bán trùng ghế lọt qua test | test 4.4 và k6 bắt buộc chạy trên Postgres (`make test-postgres`, CI) |
-| SQL tay khác nhau giữa SQLite và Postgres | chạy đúng khi test, sai khi thật | CI chạy toàn bộ test trên cả hai; quy ước SQL ở docstring `app/common/db.py` |
+| Test đồng thời trên SQLite không phản ánh MySQL | bán trùng ghế lọt qua test | test 4.4 và k6 bắt buộc chạy trên MySQL (`make test-mysql`, CI) |
+| SQL tay khác nhau giữa SQLite và MySQL | chạy đúng khi test, sai khi thật | CI chạy toàn bộ test trên cả hai; quy ước SQL ở docstring `app/common/db.py` |
 | Rate limit theo IP chặn nhầm nhiều người sau cùng NAT | khách bị 429 lúc mở bán | giới hạn giữ ghế theo `user_id` ở task 4.2 |
 | Worker/beat chưa có | ghế hết hạn chỉ được "nhả" logic, email chạy trong BackgroundTasks | task 3.4 |
 | Chưa có HTTPS, secret trong `.env` | chỉ dùng cho demo | ghi rõ trong README; production phải khác |
@@ -361,7 +362,7 @@ sequenceDiagram
 |---|---|---|
 | Không lỗi lint, format đúng | `ruff check`, `ruff format --check` | CI job `lint`, `make lint` |
 | Kiểu dữ liệu | `mypy app` | CI job `lint`, `make typecheck` |
-| Hành vi API + micro ORM trên SQLite và Postgres | `pytest` (+ `TEST_DATABASE_URL`) | CI job `test`, `make test`, `make test-postgres` |
+| Hành vi API + micro ORM trên SQLite và MySQL | `pytest` (+ `TEST_DATABASE_URL`) | CI job `test`, `make test`, `make test-mysql` |
 | Coverage backend ≥ 80% | `pytest --cov --cov-fail-under=80` | CI job `test`, `make coverage` |
 | Model khớp migration | `alembic check`, `alembic downgrade base && upgrade head` | CI job `test` |
 | Stack dựng được từ repo sạch | `docker compose up --wait` + đăng nhập qua Nginx | CI job `smoke` |
