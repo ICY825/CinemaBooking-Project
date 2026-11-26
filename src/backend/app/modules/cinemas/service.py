@@ -10,6 +10,7 @@ chỉ bị tắt (`is_active = false`), ghế cùng vị trí được giữ ngu
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import BaseModel
@@ -26,7 +27,7 @@ from app.core.exceptions import (
 )
 from app.modules.audit_logs.service import record_audit, snapshot
 from app.modules.cinemas import repository as cinemas_repository
-from app.modules.cinemas.repository import AuditoriumRow, CinemaRow
+from app.modules.cinemas.repository import AuditoriumInfo, AuditoriumRow, CinemaRow, SeatRow
 from app.modules.cinemas.schemas import (
     AuditoriumCreate,
     AuditoriumOut,
@@ -91,6 +92,36 @@ def _ensure_no_upcoming_showtimes(db: Session, auditorium_ids: list[int], action
 def cinema_exists(db: Session, cinema_id: int) -> bool:
     """Dùng bởi module users khi gán rạp cho nhân viên. Rạp đã xoá mềm coi như không tồn tại."""
     return cinemas_repository.exists(db, cinema_id)
+
+
+def auditorium_infos(db: Session, auditorium_ids: Sequence[int]) -> dict[int, AuditoriumInfo]:
+    """Tên phòng, tên rạp, thời gian dọn phòng theo id (gồm cả bản ghi đã xoá mềm)."""
+    return cinemas_repository.auditorium_infos(db, list(dict.fromkeys(auditorium_ids)))
+
+
+def active_auditorium(db: Session, auditorium_id: int) -> AuditoriumInfo | None:
+    info = cinemas_repository.auditorium_infos(db, [auditorium_id]).get(auditorium_id)
+    return info if info is not None and not info.is_deleted else None
+
+
+def auditorium_ids_of_cinema(db: Session, cinema_id: int) -> list[int]:
+    """Phòng chưa xoá của rạp; rạp không tồn tại thì danh sách rỗng."""
+    return cinemas_repository.auditorium_ids_of_cinema(db, cinema_id)
+
+
+def active_seats(db: Session, auditorium_id: int) -> list[SeatRow]:
+    """Ghế đang dùng của phòng, theo thứ tự hiển thị (sinh tồn kho ghế cho suất chiếu)."""
+    return cinemas_repository.list_seats(db, auditorium_id, active_only=True)
+
+
+def seats_by_id(db: Session, auditorium_id: int) -> dict[int, SeatRow]:
+    """Mọi ghế của phòng kể cả ghế đã tắt (suất cũ vẫn có thể tham chiếu)."""
+    return {s.id: s for s in cinemas_repository.list_seats(db, auditorium_id, active_only=False)}
+
+
+def lock_auditorium(db: Session, auditorium_id: int) -> None:
+    """Xếp hàng các thao tác lên lịch trên cùng phòng (xem repository)."""
+    cinemas_repository.lock_auditorium(db, auditorium_id)
 
 
 # ---- Rạp -------------------------------------------------------------------------------

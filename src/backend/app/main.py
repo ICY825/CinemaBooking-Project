@@ -21,6 +21,8 @@ from app.modules.cinemas.router import auditoriums_router
 from app.modules.cinemas.router import router as cinemas_router
 from app.modules.movies.router import genres_router
 from app.modules.movies.router import router as movies_router
+from app.modules.showtimes.router import holidays_router, price_rules_router
+from app.modules.showtimes.router import router as showtimes_router
 from app.modules.users.router import router as users_router
 
 
@@ -34,6 +36,9 @@ API_ROUTERS = (
     auditoriums_router,
     movies_router,
     genres_router,
+    showtimes_router,
+    price_rules_router,
+    holidays_router,
 )
 
 logger = logging.getLogger(__name__)

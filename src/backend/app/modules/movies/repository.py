@@ -89,6 +89,16 @@ def get(db: Session, movie_id: int) -> MovieRow | None:
     )
 
 
+def get_many(db: Session, movie_ids: Sequence[int]) -> list[MovieRow]:
+    """Gồm cả phim đã xoá mềm (suất chiếu, vé cũ vẫn cần tên phim)."""
+    if not movie_ids:
+        return []
+    placeholders, params = sql.in_params("movie_id", movie_ids)
+    return sql.query(
+        db, MovieRow, f"SELECT {_COLUMNS} FROM movies WHERE id IN ({placeholders})", **params
+    )
+
+
 def list_page(
     db: Session,
     page_params: PageParams,

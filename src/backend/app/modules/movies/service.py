@@ -110,6 +110,19 @@ def _get_or_404(db: Session, movie_id: int) -> MovieRow:
     return movie
 
 
+# ---- Dùng bởi module khác --------------------------------------------------------------
+
+
+def active_movie(db: Session, movie_id: int) -> MovieRow | None:
+    """Phim chưa xoá mềm (module suất chiếu lấy thời lượng, ngày kết thúc chiếu)."""
+    return movies_repository.get(db, movie_id)
+
+
+def movies_by_id(db: Session, movie_ids: list[int]) -> dict[int, MovieRow]:
+    """Gồm cả phim đã xoá mềm, để hiển thị suất chiếu cũ."""
+    return {m.id: m for m in movies_repository.get_many(db, list(dict.fromkeys(movie_ids)))}
+
+
 # ---- Đọc (công khai) -------------------------------------------------------------------
 
 

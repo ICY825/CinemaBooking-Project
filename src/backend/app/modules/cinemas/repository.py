@@ -218,6 +218,48 @@ def soft_delete_auditorium(db: Session, auditorium_id: int) -> None:
     )
 
 
+@dataclass(frozen=True)
+class AuditoriumInfo:
+    """Phòng kèm tên rạp, cho module khác hiển thị (gồm cả phòng/rạp đã xoá mềm)."""
+
+    id: int
+    name: str
+    cinema_id: int
+    cinema_name: str
+    cleaning_minutes: int
+    is_deleted: bool
+
+
+def auditorium_infos(db: Session, auditorium_ids: Sequence[int]) -> dict[int, AuditoriumInfo]:
+    if not auditorium_ids:
+        return {}
+    placeholders, params = sql.in_params("auditorium_id", auditorium_ids)
+    rows = sql.query(
+        db,
+        AuditoriumInfo,
+        f"""
+        SELECT a.id, a.name, a.cinema_id, c.name AS cinema_name, a.cleaning_minutes,
+            CASE WHEN a.deleted_at IS NULL AND c.deleted_at IS NULL THEN 0 ELSE 1 END
+                AS is_deleted
+        FROM auditoriums a JOIN cinemas c ON c.id = a.cinema_id
+        WHERE a.id IN ({placeholders})
+        """,
+        **params,
+    )
+    return {row.id: row for row in rows}
+
+
+def lock_auditorium(db: Session, auditorium_id: int) -> None:
+    """Khoá dòng phòng chiếu tới hết transaction để các thao tác xếp lịch trên cùng phòng chạy
+    lần lượt (InnoDB khoá dòng khớp UPDATE kể cả khi giá trị không đổi; SQLite khoá cả DB khi
+    ghi). Dùng thay `SELECT ... FOR UPDATE` vì SQLite không có cú pháp này."""
+    sql.execute(
+        db,
+        "UPDATE auditoriums SET cleaning_minutes = cleaning_minutes WHERE id = :id",
+        id=auditorium_id,
+    )
+
+
 # ---- Ghế -------------------------------------------------------------------------------
 
 
