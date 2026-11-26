@@ -12,3 +12,12 @@ def showtime_conflict(conflicting_ids: list[int]) -> AppError:
         status_code=409,
         details={"conflicting_showtime_ids": conflicting_ids},
     )
+
+
+def seat_taken(seat_ids: list[int]) -> AppError:
+    return AppError(
+        "SEAT_TAKEN",
+        "Có ghế vừa được người khác giữ hoặc đã bán, vui lòng chọn ghế khác.",
+        status_code=409,
+        details={"seat_ids": seat_ids},
+    )

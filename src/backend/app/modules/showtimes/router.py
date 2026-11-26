@@ -5,10 +5,13 @@ Danh sách/chi tiết suất và sơ đồ ghế theo suất là công khai; ghi
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from datetime import date
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, WebSocket, WebSocketDisconnect, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import AwareDatetime
 from sqlalchemy.orm import Session
 
@@ -18,6 +21,8 @@ from app.common.utils.pagination import PageParams, page_params
 from app.core.constants import PermissionCode
 from app.core.database import get_db
 from app.dependencies import client_ip, require_permission
+from app.middleware.error_handler import AppError
+from app.modules.showtimes import realtime
 from app.modules.showtimes import service as showtimes_service
 from app.modules.showtimes.schemas import (
     HolidayIn,
@@ -203,3 +208,43 @@ def delete_holiday(
     db: Session = Depends(get_db),
 ) -> None:
     showtimes_service.delete_holiday(db, actor_id=actor.id, day=day, ip=client_ip(request))
+
+
+# ---- Realtime (task 4.1) ---------------------------------------------------------------
+
+ws_router = APIRouter(tags=["showtimes"])
+
+
+async def _wait_disconnect(websocket: WebSocket) -> None:
+    with contextlib.suppress(WebSocketDisconnect):
+        while True:
+            await websocket.receive_text()  # client không cần gửi gì; chỉ để biết khi nào đóng
+
+
+@ws_router.websocket("/ws/showtimes/{showtime_id}")
+async def seat_updates(
+    websocket: WebSocket, showtime_id: int, db: Session = Depends(get_db)
+) -> None:
+    """Gửi ngay ảnh chụp trạng thái ghế (`{"type": "snapshot", "seats": [...]}`), sau đó mỗi
+    lần có ghế được giữ / nhả / bán thì gửi `{"type": "seats", "status", "seat_ids"}`."""
+    await websocket.accept()
+    try:
+        seats = await run_in_threadpool(showtimes_service.seat_statuses, db, showtime_id)
+    except AppError:
+        await websocket.close(code=4404, reason="Suất chiếu không tồn tại")
+        return
+    queue = realtime.hub.subscribe(showtime_id)
+    try:
+        await websocket.send_json({"type": "snapshot", "showtime_id": showtime_id, "seats": seats})
+        closed = asyncio.create_task(_wait_disconnect(websocket))
+        while True:
+            next_event = asyncio.create_task(queue.get())
+            done, _ = await asyncio.wait({next_event, closed}, return_when=asyncio.FIRST_COMPLETED)
+            if closed in done:
+                next_event.cancel()
+                break
+            await websocket.send_json(next_event.result())
+    except WebSocketDisconnect:
+        pass
+    finally:
+        realtime.hub.unsubscribe(showtime_id, queue)

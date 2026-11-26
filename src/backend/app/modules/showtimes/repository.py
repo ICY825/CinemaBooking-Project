@@ -424,3 +424,116 @@ def create_holiday(db: Session, day: date, name: str) -> None:
 
 def delete_holiday(db: Session, day: date) -> bool:
     return sql.execute(db, "DELETE FROM holidays WHERE day = :day", day=day) == 1
+
+
+# ---- Giữ / nhả ghế (task 4.2) ----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReservedSeatRow:
+    seat_id: int
+    status: str
+    held_until: datetime | None
+    price: Decimal
+
+
+def known_seat_ids(db: Session, showtime_id: int, seat_ids: Sequence[int]) -> set[int]:
+    placeholders, params = sql.in_params("seat_id", seat_ids)
+    return set(
+        sql.column(
+            db,
+            f"""
+            SELECT seat_id FROM showtime_seats
+            WHERE showtime_id = :showtime_id AND seat_id IN ({placeholders})
+            """,
+            showtime_id=showtime_id,
+            **params,
+        )
+    )
+
+
+def hold_seats(
+    db: Session,
+    *,
+    showtime_id: int,
+    seat_ids: Sequence[int],
+    reservation_id: int,
+    now: datetime,
+    hold_until: datetime,
+) -> int:
+    """Câu giữ ghế của SPEC mục 6: chỉ ghế trống hoặc đang giữ đã quá hạn mới bị lấy. Trả số
+    ghế giữ được; nhỏ hơn số ghế yêu cầu thì caller rollback cả transaction."""
+    placeholders, params = sql.in_params("seat_id", seat_ids)
+    return sql.execute(
+        db,
+        f"""
+        UPDATE showtime_seats
+        SET status = :held, reservation_id = :reservation_id, held_until = :hold_until,
+            row_version = row_version + 1
+        WHERE showtime_id = :showtime_id AND seat_id IN ({placeholders})
+          AND {_AVAILABLE}
+        """,
+        showtime_id=showtime_id,
+        reservation_id=reservation_id,
+        hold_until=hold_until,
+        **params,
+        **_status_params(now),
+    )
+
+
+def unavailable_seat_ids(
+    db: Session, showtime_id: int, seat_ids: Sequence[int], now: datetime
+) -> list[int]:
+    placeholders, params = sql.in_params("seat_id", seat_ids)
+    return sql.column(
+        db,
+        f"""
+        SELECT seat_id FROM showtime_seats
+        WHERE showtime_id = :showtime_id AND seat_id IN ({placeholders})
+          AND NOT {_AVAILABLE}
+        ORDER BY seat_id
+        """,
+        showtime_id=showtime_id,
+        **params,
+        **_status_params(now),
+    )
+
+
+def seats_of_reservation(db: Session, reservation_id: int) -> list[ReservedSeatRow]:
+    return sql.query(
+        db,
+        ReservedSeatRow,
+        """
+        SELECT seat_id, status, held_until, price FROM showtime_seats
+        WHERE reservation_id = :reservation_id
+        ORDER BY seat_id
+        """,
+        reservation_id=reservation_id,
+    )
+
+
+def release_held_seats(db: Session, reservation_id: int) -> list[int]:
+    """Nhả các ghế đơn này còn đang giữ (ghế đã bị đơn khác lấy sau khi hết hạn thì thôi)."""
+    seat_ids = sql.column(
+        db,
+        """
+        SELECT seat_id FROM showtime_seats
+        WHERE reservation_id = :reservation_id AND status = :held
+        ORDER BY seat_id
+        """,
+        reservation_id=reservation_id,
+        held=ShowtimeSeatStatus.HELD,
+    )
+    sql.execute(
+        db,
+        """
+        UPDATE showtime_seats
+        SET status = :available, reservation_id = NULL, held_until = NULL,
+            row_version = row_version + 1
+        WHERE reservation_id = :reservation_id AND status = :held
+        """,
+        reservation_id=reservation_id,
+        held=ShowtimeSeatStatus.HELD,
+        available=ShowtimeSeatStatus.AVAILABLE,
+    )
+    return seat_ids

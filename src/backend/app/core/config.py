@@ -19,8 +19,15 @@ class Settings(BaseSettings):
     JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     RESET_TOKEN_EXPIRE_MINUTES: int = 30
 
-    # Thời gian giữ ghế khi đặt vé (PRD F5.2), dùng từ task 4.2.
+    # Đặt vé (PRD F5.2): thời gian giữ ghế, số ghế tối đa mỗi đơn, số đơn đang giữ ghế tối đa
+    # của một khách (chống giữ ghế tràn lan, không cần Redis).
     SEAT_HOLD_MINUTES: int = 10
+    MAX_SEATS_PER_RESERVATION: int = 8
+    MAX_PENDING_RESERVATIONS_PER_USER: int = 2
+    # Job nền trong tiến trình API: nhả ghế của đơn hết hạn (tạm thay Celery beat, task 3.4).
+    # Test tắt đi để tự gọi `expire_overdue`.
+    BACKGROUND_JOBS_ENABLED: bool = True
+    EXPIRE_JOB_INTERVAL_SECONDS: int = 30
 
     # SPA do Nginx phục vụ cùng origin với API; CORS chỉ cần khi mở frontend từ nơi khác.
     CORS_ORIGINS: list[str] = ["http://localhost:8080", "http://127.0.0.1:8080"]

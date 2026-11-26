@@ -1,13 +1,18 @@
+import asyncio
+import contextlib
 import logging
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager
 
 from fastapi import FastAPI
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from redis import Redis
 from sqlalchemy import text
 
 from app.common.schemas.response import UTF8JSONResponse
 from app.core.config import settings
-from app.core.database import engine
+from app.core.database import SessionLocal, engine
 from app.core.logging import configure_logging
 from app.middleware import (
     AuditMiddleware,
@@ -17,12 +22,18 @@ from app.middleware import (
 )
 from app.modules.audit_logs.router import router as audit_logs_router
 from app.modules.auth.router import router as auth_router
+from app.modules.bookings import service as bookings_service
+from app.modules.bookings.router import router as bookings_router
 from app.modules.cinemas.router import auditoriums_router
 from app.modules.cinemas.router import router as cinemas_router
+from app.modules.concessions.router import router as combos_router
 from app.modules.movies.router import genres_router
 from app.modules.movies.router import router as movies_router
+from app.modules.promotions.router import router as vouchers_router
+from app.modules.showtimes import realtime
 from app.modules.showtimes.router import holidays_router, price_rules_router
 from app.modules.showtimes.router import router as showtimes_router
+from app.modules.showtimes.router import ws_router as showtimes_ws_router
 from app.modules.users.router import router as users_router
 
 
@@ -39,19 +50,66 @@ API_ROUTERS = (
     showtimes_router,
     price_rules_router,
     holidays_router,
+    showtimes_ws_router,
+    combos_router,
+    vouchers_router,
+    bookings_router,
 )
 
 logger = logging.getLogger(__name__)
 
 
-def create_app(*, rate_limit: bool = settings.RATE_LIMIT_ENABLED) -> FastAPI:
+def _expire_job() -> None:
+    with SessionLocal() as db:
+        bookings_service.expire_overdue(db)
+
+
+async def _run_expire_job_forever(interval: float) -> None:
+    """Nhả ghế của đơn hết hạn định kỳ (tạm thay Celery beat, task 3.4). Lỗi một lần chạy chỉ
+    ghi log; lần sau chạy lại."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await run_in_threadpool(_expire_job)
+        except Exception:
+            logger.exception("Job nhả ghế hết hạn lỗi")
+
+
+def _lifespan(background_jobs: bool) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
+    @contextlib.asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        realtime.hub.bind_loop(asyncio.get_running_loop())
+        job = (
+            asyncio.create_task(_run_expire_job_forever(settings.EXPIRE_JOB_INTERVAL_SECONDS))
+            if background_jobs
+            else None
+        )
+        try:
+            yield
+        finally:
+            if job is not None:
+                job.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await job
+            realtime.hub.bind_loop(None)
+
+    return lifespan
+
+
+def create_app(
+    *,
+    rate_limit: bool = settings.RATE_LIMIT_ENABLED,
+    background_jobs: bool = settings.BACKGROUND_JOBS_ENABLED,
+) -> FastAPI:
     """Test tạo app với `rate_limit=False` để không cần Redis và không bị chính giới hạn
-    đăng nhập của mình chặn khi đăng nhập nhiều lần trong một phiên test."""
+    đăng nhập của mình chặn khi đăng nhập nhiều lần trong một phiên test; `background_jobs=False`
+    để test tự gọi `expire_overdue` khi cần."""
     app = FastAPI(
         title="Cinema Booking API",
         version="1.0.0",
         default_response_class=UTF8JSONResponse,
         swagger_ui_parameters={"persistAuthorization": True},  # giữ token khi tải lại trang
+        lifespan=_lifespan(background_jobs),
     )
     register_exception_handlers(app)
 

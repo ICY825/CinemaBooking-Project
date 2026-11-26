@@ -22,6 +22,7 @@ from pathlib import Path
 os.environ["JWT_SECRET_KEY"] = "test-secret-key-not-for-production"
 os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["RATE_LIMIT_ENABLED"] = "false"
+os.environ["BACKGROUND_JOBS_ENABLED"] = "false"
 
 import pytest
 from fastapi.testclient import TestClient
@@ -94,7 +95,7 @@ def client(db: Session) -> Iterator[TestClient]:
     """Client HTTP cho app thật nhưng không có rate limit (không cần Redis, và đăng nhập nhiều
     lần trong một test không bị chính giới hạn đăng nhập chặn). Mọi request dùng chung session
     `db` với factory, nên dữ liệu test tạo ra thấy được ngay."""
-    app = create_app(rate_limit=False)
+    app = create_app(rate_limit=False, background_jobs=False)
     app.dependency_overrides[get_db] = lambda: db
     with TestClient(app) as test_client:
         yield test_client

@@ -10,12 +10,13 @@ Tạo suất = một transaction: khoá dòng phòng chiếu, kiểm trùng lị
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.common.enums import ScreenFormat, SeatType, ShowtimeSeatStatus, ShowtimeStatus
@@ -35,9 +36,9 @@ from app.modules.cinemas import service as cinemas_service
 from app.modules.cinemas.repository import AuditoriumInfo, SeatRow
 from app.modules.movies import service as movies_service
 from app.modules.movies.repository import MovieRow
-from app.modules.showtimes import pricing
+from app.modules.showtimes import pricing, realtime
 from app.modules.showtimes import repository as showtimes_repository
-from app.modules.showtimes.exceptions import showtime_conflict
+from app.modules.showtimes.exceptions import seat_taken, showtime_conflict
 from app.modules.showtimes.repository import HolidayRow, PriceRuleRow, ShowtimeRow
 from app.modules.showtimes.schemas import (
     AppliedRule,
@@ -601,3 +602,114 @@ def delete_holiday(db: Session, *, actor_id: int, day: date, ip: str | None) -> 
         ip=ip,
     )
     db.commit()
+
+
+# ---- Giữ / nhả ghế, dùng bởi module bookings (task 4.2) --------------------------------
+
+
+@dataclass(frozen=True)
+class ReservedSeat:
+    seat_id: int
+    row_label: str
+    col_number: int
+    seat_type: str
+    status: str
+    price: Decimal
+
+
+def bookable_showtime(db: Session, showtime_id: int) -> ShowtimeRow:
+    """Suất còn bán được: đã lên lịch và chưa bắt đầu (PRD BR4)."""
+    showtime = _get_or_404(db, showtime_id)
+    if showtime.status != ShowtimeStatus.SCHEDULED:
+        raise invalid_state("Suất chiếu đã bị huỷ.")
+    if showtime.starts_at <= _now():
+        raise invalid_state("Suất chiếu đã bắt đầu, không bán vé nữa.")
+    return showtime
+
+
+def hold_seats(
+    db: Session,
+    *,
+    showtime_id: int,
+    seat_ids: list[int],
+    reservation_id: int,
+    hold_until: datetime,
+) -> None:
+    """Giữ đủ các ghế cho đơn hoặc raise (caller rollback cả transaction, SPEC mục 6).
+
+    Ghế không thuộc suất -> 422; có ghế đã bị giữ/bán -> 409 SEAT_TAKEN kèm danh sách ghế đó.
+    Deadlock hoặc hết thời gian chờ khoá của InnoDB cũng là tranh ghế -> 409 SEAT_TAKEN.
+    """
+    unknown = sorted(set(seat_ids) - showtimes_repository.known_seat_ids(db, showtime_id, seat_ids))
+    if unknown:
+        raise validation_error(
+            "Ghế không thuộc suất chiếu này.",
+            [
+                {
+                    "location": ["body", "seat_ids"],
+                    "message": f"Không có ghế {unknown}",
+                    "type": "not_found",
+                }
+            ],
+        )
+    now = _now()
+    try:
+        held = showtimes_repository.hold_seats(
+            db,
+            showtime_id=showtime_id,
+            seat_ids=seat_ids,
+            reservation_id=reservation_id,
+            now=now,
+            hold_until=hold_until,
+        )
+    except OperationalError as exc:  # 1213 deadlock, 1205 lock wait timeout
+        db.rollback()
+        raise seat_taken(sorted(seat_ids)) from exc
+    if held < len(seat_ids):
+        db.rollback()
+        taken = showtimes_repository.unavailable_seat_ids(db, showtime_id, seat_ids, now)
+        raise seat_taken(taken or sorted(seat_ids))
+
+
+def release_seats(db: Session, reservation_id: int) -> list[int]:
+    """Nhả ghế đơn còn giữ, trả danh sách ghế đã nhả (caller commit rồi gọi `notify_seats`)."""
+    return showtimes_repository.release_held_seats(db, reservation_id)
+
+
+def reserved_seats(db: Session, showtime_id: int, reservation_id: int) -> list[ReservedSeat]:
+    rows = showtimes_repository.seats_of_reservation(db, reservation_id)
+    if not rows:
+        return []
+    showtime = _get_or_404(db, showtime_id)
+    seats = cinemas_service.seats_by_id(db, showtime.auditorium_id)
+    result = [
+        ReservedSeat(
+            seat_id=r.seat_id,
+            row_label=seats[r.seat_id].row_label,
+            col_number=seats[r.seat_id].col_number,
+            seat_type=seats[r.seat_id].seat_type,
+            status=r.status,
+            price=r.price,
+        )
+        for r in rows
+    ]
+    result.sort(key=lambda s: (len(s.row_label), s.row_label, s.col_number))
+    return result
+
+
+def notify_seats(showtime_id: int, status: str, seat_ids: list[int]) -> None:
+    """Phát trạng thái ghế lên WebSocket. Chỉ gọi sau khi transaction đã commit."""
+    realtime.hub.publish(showtime_id, status, seat_ids)
+
+
+def seat_statuses(db: Session, showtime_id: int) -> list[dict[str, Any]]:
+    """Ảnh chụp trạng thái mọi ghế của suất cho kết nối WebSocket mới."""
+    _get_or_404(db, showtime_id)
+    now = _now()
+    result = []
+    for item in showtimes_repository.list_seats(db, showtime_id):
+        status = item.status
+        if status == ShowtimeSeatStatus.HELD and item.held_until and item.held_until < now:
+            status = ShowtimeSeatStatus.AVAILABLE.value
+        result.append({"seat_id": item.seat_id, "status": status})
+    return result

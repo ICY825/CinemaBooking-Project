@@ -5,7 +5,8 @@ nhận `X-Forwarded-For` từ đúng Nginx (`FORWARDED_ALLOW_IPS` trong compose)
 cổng API cũng không giả IP để né giới hạn được.
 
 Redis lỗi: route nhạy cảm (đăng nhập, quên mật khẩu) trả 503 thay vì bỏ giới hạn; route
-thường vẫn chạy. Giới hạn theo người dùng cho API giữ ghế sẽ làm ở task 4.2.
+thường vẫn chạy. API giữ ghế có giới hạn riêng theo IP ở đây, cộng thêm giới hạn theo người
+dùng nằm trong DB (`MAX_PENDING_RESERVATIONS_PER_USER`), nên Redis sập vẫn không giữ ghế tràn lan.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ DEFAULT_RATE_LIMIT = RateLimit(120, 60)
 DEFAULT_ROUTE_LIMITS: dict[tuple[str, str], RateLimit] = {
     ("POST", "/api/v1/auth/login"): RateLimit(10, 60),
     ("POST", "/api/v1/auth/forgot-password"): RateLimit(5, 900),
+    ("POST", "/api/v1/reservations"): RateLimit(20, 60),
 }
 
 

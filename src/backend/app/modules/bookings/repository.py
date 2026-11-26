@@ -1,0 +1,226 @@
+"""Truy vấn bảng `reservations`, `reservation_combos` (sau này `tickets`). Chủ sở hữu: module
+bookings. SQL tay + dataclass (ADR-003)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.common import db as sql
+from app.common.enums import ReservationStatus
+from app.common.utils.pagination import PageParams
+
+
+@dataclass(frozen=True)
+class ReservationRow:
+    id: int
+    code: str
+    user_id: int | None
+    created_by_id: int | None
+    showtime_id: int
+    channel: str
+    status: str
+    expires_at: datetime | None
+    subtotal: Decimal
+    discount: Decimal
+    total: Decimal
+    voucher_id: int | None
+    row_version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+_COLUMNS = """
+    id, code, user_id, created_by_id, showtime_id, channel, status, expires_at, subtotal,
+    discount, total, voucher_id, row_version, created_at, updated_at
+"""
+
+
+def get(db: Session, reservation_id: int) -> ReservationRow | None:
+    return sql.query_one(
+        db, ReservationRow, f"SELECT {_COLUMNS} FROM reservations WHERE id = :id", id=reservation_id
+    )
+
+
+def code_exists(db: Session, code: str) -> bool:
+    return sql.scalar(db, "SELECT 1 FROM reservations WHERE code = :code", code=code) is not None
+
+
+def list_for_user(
+    db: Session, user_id: int, page_params: PageParams, *, status: str | None
+) -> tuple[list[ReservationRow], int]:
+    clauses = ["user_id = :user_id"]
+    params: dict[str, Any] = {"user_id": user_id}
+    if status:
+        clauses.append("status = :status")
+        params["status"] = status
+    where = sql.where(clauses)
+    total = sql.scalar(db, f"SELECT COUNT(*) FROM reservations {where}", **params)
+    items = sql.query(
+        db,
+        ReservationRow,
+        f"""
+        SELECT {_COLUMNS} FROM reservations {where}
+        ORDER BY created_at DESC, id DESC
+        LIMIT :limit OFFSET :offset
+        """,
+        **params,
+        limit=page_params.page_size,
+        offset=page_params.offset,
+    )
+    return items, int(total or 0)
+
+
+def count_active_pending(db: Session, user_id: int, now: datetime) -> int:
+    return int(
+        sql.scalar(
+            db,
+            """
+            SELECT COUNT(*) FROM reservations
+            WHERE user_id = :user_id AND status = :pending AND expires_at > :now
+            """,
+            user_id=user_id,
+            pending=ReservationStatus.PENDING,
+            now=now,
+        )
+        or 0
+    )
+
+
+def create(
+    db: Session,
+    *,
+    code: str,
+    user_id: int | None,
+    created_by_id: int | None,
+    showtime_id: int,
+    channel: str,
+    expires_at: datetime,
+) -> int:
+    return sql.insert(
+        db,
+        """
+        INSERT INTO reservations
+            (code, user_id, created_by_id, showtime_id, channel, status, expires_at,
+             subtotal, discount, total, row_version)
+        VALUES
+            (:code, :user_id, :created_by_id, :showtime_id, :channel, :status, :expires_at,
+             0, 0, 0, 1)
+        """,
+        code=code,
+        user_id=user_id,
+        created_by_id=created_by_id,
+        showtime_id=showtime_id,
+        channel=channel,
+        status=ReservationStatus.PENDING,
+        expires_at=expires_at,
+    )
+
+
+def set_totals(
+    db: Session,
+    reservation_id: int,
+    *,
+    subtotal: Decimal,
+    discount: Decimal,
+    total: Decimal,
+    voucher_id: int | None,
+) -> None:
+    sql.execute(
+        db,
+        """
+        UPDATE reservations
+        SET subtotal = :subtotal, discount = :discount, total = :total, voucher_id = :voucher_id,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = :id
+        """,
+        id=reservation_id,
+        subtotal=subtotal,
+        discount=discount,
+        total=total,
+        voucher_id=voucher_id,
+    )
+
+
+def change_status(db: Session, reservation_id: int, *, from_status: str, to_status: str) -> bool:
+    """Đổi trạng thái có điều kiện: hai luồng (khách huỷ, job hết hạn) cùng xử lý một đơn thì
+    chỉ một luồng thắng."""
+    return (
+        sql.execute(
+            db,
+            """
+            UPDATE reservations
+            SET status = :to_status, row_version = row_version + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id AND status = :from_status
+            """,
+            id=reservation_id,
+            from_status=from_status,
+            to_status=to_status,
+        )
+        == 1
+    )
+
+
+def overdue_pending_ids(db: Session, now: datetime, limit: int) -> list[int]:
+    return sql.column(
+        db,
+        """
+        SELECT id FROM reservations
+        WHERE status = :pending AND expires_at <= :now
+        ORDER BY expires_at ASC
+        LIMIT :limit
+        """,
+        pending=ReservationStatus.PENDING,
+        now=now,
+        limit=limit,
+    )
+
+
+# ---- Combo kèm đơn ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ComboLineRow:
+    reservation_id: int
+    combo_id: int
+    quantity: int
+    unit_price: Decimal
+
+
+def insert_combo_lines(
+    db: Session, reservation_id: int, lines: Sequence[tuple[int, int, Decimal]]
+) -> None:
+    """`lines` = [(combo_id, quantity, unit_price)]."""
+    sql.execute_many(
+        db,
+        """
+        INSERT INTO reservation_combos (reservation_id, combo_id, quantity, unit_price)
+        VALUES (:reservation_id, :combo_id, :quantity, :unit_price)
+        """,
+        [
+            {"reservation_id": reservation_id, "combo_id": c, "quantity": q, "unit_price": p}
+            for c, q, p in lines
+        ],
+    )
+
+
+def combo_lines(db: Session, reservation_ids: Sequence[int]) -> list[ComboLineRow]:
+    if not reservation_ids:
+        return []
+    placeholders, params = sql.in_params("reservation_id", reservation_ids)
+    return sql.query(
+        db,
+        ComboLineRow,
+        f"""
+        SELECT reservation_id, combo_id, quantity, unit_price FROM reservation_combos
+        WHERE reservation_id IN ({placeholders})
+        ORDER BY id
+        """,
+        **params,
+    )
