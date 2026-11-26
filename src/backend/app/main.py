@@ -24,6 +24,7 @@ from app.modules.audit_logs.router import router as audit_logs_router
 from app.modules.auth.router import router as auth_router
 from app.modules.bookings import service as bookings_service
 from app.modules.bookings.router import router as bookings_router
+from app.modules.bookings.router import staff_router, tickets_router
 from app.modules.cinemas.router import auditoriums_router
 from app.modules.cinemas.router import router as cinemas_router
 from app.modules.concessions.router import router as combos_router
@@ -56,6 +57,8 @@ API_ROUTERS = (
     vouchers_router,
     bookings_router,
     payments_router,
+    tickets_router,
+    staff_router,
 )
 
 logger = logging.getLogger(__name__)

@@ -322,27 +322,30 @@ def simulate_mock(db: Session, *, payment_id: int, result: str) -> PaymentResult
     return handle_mock_ipn(db, body)
 
 
-def handle_vnpay_ipn(db: Session, params: dict[str, str]) -> dict[str, str]:
-    """Trả đúng định dạng VNPay chờ (`RspCode`, `Message`), không dùng envelope lỗi chung."""
+def handle_vnpay_ipn(
+    db: Session, params: dict[str, str]
+) -> tuple[dict[str, str], PaymentResult | None]:
+    """Trả đúng định dạng VNPay chờ (`RspCode`, `Message`), không dùng envelope lỗi chung, kèm
+    kết quả xử lý (None nếu IPN bị từ chối) để router gửi email vé."""
     if not vnpay_enabled():
-        return {"RspCode": "99", "Message": "Provider not configured"}
+        return {"RspCode": "99", "Message": "Provider not configured"}, None
     if not vnpay.verify(settings.VNPAY_HASH_SECRET, params):
-        return {"RspCode": "97", "Message": "Invalid signature"}
+        return {"RspCode": "97", "Message": "Invalid signature"}, None
     payment = payments_repository.get_by_key(db, params.get("vnp_TxnRef", ""))
     if payment is None or payment.provider != PaymentProvider.VNPAY:
-        return {"RspCode": "01", "Message": "Order not found"}
+        return {"RspCode": "01", "Message": "Order not found"}, None
     if vnpay.amount_of(params) != payment.amount:
-        return {"RspCode": "04", "Message": "Invalid amount"}
+        return {"RspCode": "04", "Message": "Invalid amount"}, None
     if payment.status != PaymentStatus.PENDING:
-        return {"RspCode": "02", "Message": "Order already confirmed"}
-    _settle(
+        return {"RspCode": "02", "Message": "Order already confirmed"}, None
+    result = _settle(
         db,
         payment,
         success=vnpay.is_success(params),
         provider_txn_id=params.get("vnp_TransactionNo"),
         raw=dict(params),
     )
-    return {"RspCode": "00", "Message": "Confirm Success"}
+    return {"RspCode": "00", "Message": "Confirm Success"}, result
 
 
 def vnpay_return(db: Session, params: dict[str, str]) -> PaymentOut:
@@ -370,3 +373,45 @@ def get_payment(db: Session, *, user: UserRow, payment_id: int) -> PaymentOut:
 def list_for_reservation(db: Session, *, user: UserRow, reservation_id: int) -> list[PaymentOut]:
     bookings_service.get_reservation(db, user=user, reservation_id=reservation_id)
     return [_view(p) for p in payments_repository.list_for_reservation(db, reservation_id)]
+
+
+# ---- Dùng bởi module bookings: ghi khoản hoàn (task 5.3) -------------------------------
+
+
+def record_refund(
+    db: Session,
+    *,
+    reservation_id: int,
+    amount: Decimal,
+    reason: str,
+    ticket_id: int | None = None,
+    actor_id: int | None = None,
+) -> None:
+    """Ghi một khoản hoàn (không commit). Gọi API hoàn tiền của cổng thuộc đối soát (task 5.4)."""
+    if amount <= 0:
+        return
+    payments_repository.insert_refund(
+        db,
+        reservation_id=reservation_id,
+        ticket_id=ticket_id,
+        payment_id=payments_repository.succeeded_payment_id(db, reservation_id),
+        amount=amount,
+        reason=reason,
+        created_by_id=actor_id,
+    )
+
+
+def refunded_total(db: Session, reservation_id: int) -> Decimal:
+    return payments_repository.refunded_total(db, reservation_id)
+
+
+def record_cash(db: Session, *, reservation_id: int, amount: Decimal) -> int:
+    """Thu tiền mặt tại quầy (task 6.1): giao dịch `cash` đã thành công. Không commit."""
+    return payments_repository.create_settled(
+        db,
+        reservation_id=reservation_id,
+        provider=PaymentProvider.CASH,
+        amount=amount,
+        idempotency_key=uuid4().hex,
+        paid_at=_now(),
+    )

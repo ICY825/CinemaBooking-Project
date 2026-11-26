@@ -1,1 +1,2 @@
-"""Hoá đơn. Chủ sở hữu `invoices`. Mới có model; làm ở task 5.2 (sinh cùng lúc với vé)."""
+"""Hoá đơn bán hàng. Chủ sở hữu `invoices`. Sinh cùng lúc với vé khi đơn được xác nhận
+(task 5.2); PDF dựng khi tải, không lưu file."""

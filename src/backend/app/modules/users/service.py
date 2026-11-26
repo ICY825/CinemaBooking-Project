@@ -169,3 +169,20 @@ def update_user(
     )
     db.commit()
     return to_view(updated)
+
+
+# ---- Dùng bởi module bookings ----------------------------------------------------------
+
+
+def add_loyalty_points(db: Session, user_id: int, points: int) -> None:
+    """Điểm thành viên (PRD F7.2, task 6.3). Không commit."""
+    if points:
+        users_repository.add_loyalty_points(db, user_id, points)
+
+
+def get_user_row(db: Session, user_id: int) -> UserRow | None:
+    return users_repository.get_by_id(db, user_id)
+
+
+def find_by_email(db: Session, email: str) -> UserRow | None:
+    return users_repository.get_by_email(db, email.strip().lower())

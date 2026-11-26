@@ -16,7 +16,7 @@ from app.modules.cinemas.models import Auditorium, Cinema, Seat
 from app.modules.concessions.models import Combo
 from app.modules.invoices.models import Invoice
 from app.modules.movies.models import Genre, Movie, movie_genres
-from app.modules.payments.models import Payment
+from app.modules.payments.models import Payment, Refund
 from app.modules.promotions.models import Voucher
 from app.modules.showtimes.models import Holiday, PriceRule, Showtime, ShowtimeSeat
 from app.modules.users.models import User
@@ -34,6 +34,7 @@ __all__ = [
     "Movie",
     "Payment",
     "PriceRule",
+    "Refund",
     "Reservation",
     "ReservationCombo",
     "Seat",

@@ -110,3 +110,80 @@ def change_status(
         )
         == 1
     )
+
+
+# ---- Hoàn tiền (task 5.3) --------------------------------------------------------------
+
+
+def insert_refund(
+    db: Session,
+    *,
+    reservation_id: int,
+    ticket_id: int | None,
+    payment_id: int | None,
+    amount: Decimal,
+    reason: str,
+    created_by_id: int | None,
+) -> int:
+    return sql.insert(
+        db,
+        """
+        INSERT INTO refunds (reservation_id, ticket_id, payment_id, amount, reason, created_by_id)
+        VALUES (:reservation_id, :ticket_id, :payment_id, :amount, :reason, :created_by_id)
+        """,
+        reservation_id=reservation_id,
+        ticket_id=ticket_id,
+        payment_id=payment_id,
+        amount=amount,
+        reason=reason,
+        created_by_id=created_by_id,
+    )
+
+
+def refunded_total(db: Session, reservation_id: int) -> Decimal:
+    value = sql.scalar(
+        db,
+        "SELECT COALESCE(SUM(amount), 0) FROM refunds WHERE reservation_id = :rid",
+        rid=reservation_id,
+    )
+    return Decimal(str(value or 0))
+
+
+def succeeded_payment_id(db: Session, reservation_id: int) -> int | None:
+    found = sql.scalar(
+        db,
+        """
+        SELECT id FROM payments WHERE reservation_id = :rid AND status = :status
+        ORDER BY id LIMIT 1
+        """,
+        rid=reservation_id,
+        status=PaymentStatus.SUCCEEDED,
+    )
+    return int(found) if found is not None else None
+
+
+def create_settled(
+    db: Session,
+    *,
+    reservation_id: int,
+    provider: str,
+    amount: Decimal,
+    idempotency_key: str,
+    paid_at: datetime,
+) -> int:
+    """Giao dịch đã thu ngay (tiền mặt tại quầy): ghi thẳng trạng thái `succeeded`."""
+    return sql.insert(
+        db,
+        """
+        INSERT INTO payments
+            (reservation_id, provider, amount, status, idempotency_key, paid_at, row_version)
+        VALUES
+            (:reservation_id, :provider, :amount, :status, :key, :paid_at, 1)
+        """,
+        reservation_id=reservation_id,
+        provider=provider,
+        amount=amount,
+        status=PaymentStatus.SUCCEEDED,
+        key=idempotency_key,
+        paid_at=paid_at,
+    )

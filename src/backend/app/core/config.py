@@ -24,6 +24,17 @@ class Settings(BaseSettings):
     SEAT_HOLD_MINUTES: int = 10
     MAX_SEATS_PER_RESERVATION: int = 8
     MAX_PENDING_RESERVATIONS_PER_USER: int = 2
+    # Vé, check-in, hoá đơn (task 5.2, 6.2). Khoá ký QR để trống thì dẫn xuất từ JWT_SECRET_KEY.
+    TICKET_SIGNING_KEY: str = ""
+    CHECKIN_OPENS_MINUTES_BEFORE: int = 30
+    CHECKIN_CLOSES_MINUTES_AFTER: int = 15
+    VAT_RATE_PERCENT: int = 10  # giá vé, combo đã gồm thuế GTGT
+    LOYALTY_VND_PER_POINT: int = 10_000  # 1 điểm thành viên cho mỗi 10.000đ thanh toán
+    # Chính sách hoàn/đổi vé (SPEC mục 8): mốc giờ trước suất chiếu và tỉ lệ hoàn.
+    REFUND_FULL_HOURS: int = 24
+    REFUND_PARTIAL_HOURS: int = 2
+    REFUND_PARTIAL_PERCENT: int = 70
+
     # Job nền trong tiến trình API: nhả ghế của đơn hết hạn (tạm thay Celery beat, task 3.4).
     # Test tắt đi để tự gọi `expire_overdue`.
     BACKGROUND_JOBS_ENABLED: bool = True

@@ -579,3 +579,29 @@ def sell_held_seats(db: Session, reservation_id: int, now: datetime) -> list[Sol
     )
     # Lệch số dòng (một ghế vừa bị đổi trạng thái ở nơi khác): báo không bán được, caller rollback.
     return rows if sold == len(rows) else []
+
+
+def release_sold_seats(db: Session, showtime_seat_ids: Sequence[int]) -> list[int]:
+    """Trả ghế đã bán về trống (vé bị hoàn/đổi) để bán lại. Trả seat_id đã trả về."""
+    if not showtime_seat_ids:
+        return []
+    placeholders, params = sql.in_params("ss_id", showtime_seat_ids)
+    seat_ids = sql.column(
+        db,
+        f"SELECT seat_id FROM showtime_seats WHERE id IN ({placeholders}) AND status = :sold",
+        sold=ShowtimeSeatStatus.SOLD,
+        **params,
+    )
+    sql.execute(
+        db,
+        f"""
+        UPDATE showtime_seats
+        SET status = :available, reservation_id = NULL, held_until = NULL,
+            row_version = row_version + 1
+        WHERE id IN ({placeholders}) AND status = :sold
+        """,
+        sold=ShowtimeSeatStatus.SOLD,
+        available=ShowtimeSeatStatus.AVAILABLE,
+        **params,
+    )
+    return seat_ids

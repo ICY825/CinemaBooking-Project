@@ -440,10 +440,10 @@ def update_showtime(
 def cancel_showtime(
     db: Session, *, actor_id: int, showtime_id: int, body: ShowtimeCancel, ip: str | None
 ) -> ShowtimeOut:
-    """Huỷ suất chưa kết thúc. Phòng được giải phóng cho suất khác ngay.
+    """Huỷ suất chưa kết thúc. Phòng được giải phóng cho suất khác ngay. Trong cùng transaction:
+    đơn đang giữ ghế bị huỷ, đơn đã thanh toán được hoàn toàn bộ (PRD F4.5)."""
+    from app.modules.bookings import refund_service  # import trễ: bookings phụ thuộc showtimes
 
-    Hoàn tiền tự động cho vé đã bán (PRD F4.5) làm cùng luồng hoàn vé ở task 5.3.
-    """
     before = _get_or_404(db, showtime_id)
     if before.status == ShowtimeStatus.CANCELLED:
         raise invalid_state("Suất chiếu đã bị huỷ trước đó.")
@@ -454,6 +454,9 @@ def cancel_showtime(
     ):
         db.rollback()
         raise version_conflict()
+    refunds = refund_service.refund_cancelled_showtime(
+        db, showtime_id=showtime_id, actor_id=actor_id
+    )
     showtime = expect(showtimes_repository.get(db, showtime_id))
     record_audit(
         db,
@@ -462,7 +465,7 @@ def cancel_showtime(
         entity_type="showtimes",
         entity_id=showtime_id,
         before=snapshot(before),
-        after={**snapshot(showtime), "reason": body.reason},
+        after={**snapshot(showtime), "reason": body.reason, **refunds},
         ip=ip,
     )
     db.commit()
@@ -738,3 +741,8 @@ def held_seat_count(db: Session, reservation_id: int) -> int:
         for r in showtimes_repository.seats_of_reservation(db, reservation_id)
         if r.status == ShowtimeSeatStatus.HELD
     )
+
+
+def release_sold_seats(db: Session, showtime_seat_ids: list[int]) -> list[int]:
+    """Ghế của vé đã hoàn/đổi trở lại trạng thái trống (không commit)."""
+    return showtimes_repository.release_sold_seats(db, showtime_seat_ids)

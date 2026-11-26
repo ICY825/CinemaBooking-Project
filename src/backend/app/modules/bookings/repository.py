@@ -30,6 +30,7 @@ class ReservationRow:
     discount: Decimal
     total: Decimal
     voucher_id: int | None
+    exchange_ticket_id: int | None
     row_version: int
     created_at: datetime
     updated_at: datetime
@@ -37,7 +38,7 @@ class ReservationRow:
 
 _COLUMNS = """
     id, code, user_id, created_by_id, showtime_id, channel, status, expires_at, subtotal,
-    discount, total, voucher_id, row_version, created_at, updated_at
+    discount, total, voucher_id, exchange_ticket_id, row_version, created_at, updated_at
 """
 
 
@@ -101,17 +102,19 @@ def create(
     showtime_id: int,
     channel: str,
     expires_at: datetime,
+    exchange_ticket_id: int | None = None,
 ) -> int:
     return sql.insert(
         db,
         """
         INSERT INTO reservations
             (code, user_id, created_by_id, showtime_id, channel, status, expires_at,
-             subtotal, discount, total, row_version)
+             subtotal, discount, total, exchange_ticket_id, row_version)
         VALUES
             (:code, :user_id, :created_by_id, :showtime_id, :channel, :status, :expires_at,
-             0, 0, 0, 1)
+             0, 0, 0, :exchange_ticket_id, 1)
         """,
+        exchange_ticket_id=exchange_ticket_id,
         code=code,
         user_id=user_id,
         created_by_id=created_by_id,
@@ -236,19 +239,34 @@ class TicketRow:
     showtime_seat_id: int
     code: str
     price: Decimal
+    paid_amount: Decimal
     status: str
     checked_in_at: datetime | None
+    exchanged_from_id: int | None
+
+
+_TICKET_COLUMNS = (
+    "id, reservation_id, showtime_seat_id, code, price, paid_amount, status, checked_in_at, "
+    "exchanged_from_id"
+)
 
 
 def insert_tickets(
-    db: Session, reservation_id: int, tickets: Sequence[tuple[int, str, Decimal]]
+    db: Session,
+    reservation_id: int,
+    tickets: Sequence[tuple[int, str, Decimal, Decimal]],
+    *,
+    exchanged_from_id: int | None = None,
 ) -> None:
-    """`tickets` = [(showtime_seat_id, code, price)]."""
+    """`tickets` = [(showtime_seat_id, code, price, paid_amount)]."""
     sql.execute_many(
         db,
         """
-        INSERT INTO tickets (reservation_id, showtime_seat_id, code, price, status)
-        VALUES (:reservation_id, :showtime_seat_id, :code, :price, :status)
+        INSERT INTO tickets
+            (reservation_id, showtime_seat_id, code, price, paid_amount, status, exchanged_from_id)
+        VALUES
+            (:reservation_id, :showtime_seat_id, :code, :price, :paid_amount, :status,
+             :exchanged_from_id)
         """,
         [
             {
@@ -256,9 +274,11 @@ def insert_tickets(
                 "showtime_seat_id": seat,
                 "code": code,
                 "price": price,
+                "paid_amount": paid,
                 "status": TicketStatus.VALID,
+                "exchanged_from_id": exchanged_from_id,
             }
-            for seat, code, price in tickets
+            for seat, code, price, paid in tickets
         ],
     )
 
@@ -267,9 +287,72 @@ def tickets_of(db: Session, reservation_id: int) -> list[TicketRow]:
     return sql.query(
         db,
         TicketRow,
-        """
-        SELECT id, reservation_id, showtime_seat_id, code, price, status, checked_in_at
-        FROM tickets WHERE reservation_id = :reservation_id ORDER BY id
+        f"SELECT {_TICKET_COLUMNS} FROM tickets WHERE reservation_id = :rid ORDER BY id",
+        rid=reservation_id,
+    )
+
+
+def get_ticket(db: Session, ticket_id: int) -> TicketRow | None:
+    return sql.query_one(
+        db, TicketRow, f"SELECT {_TICKET_COLUMNS} FROM tickets WHERE id = :id", id=ticket_id
+    )
+
+
+def get_ticket_by_code(db: Session, code: str) -> TicketRow | None:
+    return sql.query_one(
+        db, TicketRow, f"SELECT {_TICKET_COLUMNS} FROM tickets WHERE code = :code", code=code
+    )
+
+
+def check_in_ticket(db: Session, ticket_id: int, *, staff_id: int, now: datetime) -> bool:
+    """SPEC mục 8: câu UPDATE có điều kiện `status = 'valid'` nên một vé không check-in hai lần."""
+    return (
+        sql.execute(
+            db,
+            """
+            UPDATE tickets
+            SET status = :used, checked_in_at = :now, checked_in_by_id = :staff_id,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id AND status = :valid
+            """,
+            id=ticket_id,
+            used=TicketStatus.USED,
+            valid=TicketStatus.VALID,
+            now=now,
+            staff_id=staff_id,
+        )
+        == 1
+    )
+
+
+def change_ticket_status(db: Session, ticket_id: int, *, from_status: str, to_status: str) -> bool:
+    return (
+        sql.execute(
+            db,
+            """
+            UPDATE tickets SET status = :to_status, updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id AND status = :from_status
+            """,
+            id=ticket_id,
+            from_status=from_status,
+            to_status=to_status,
+        )
+        == 1
+    )
+
+
+def reservations_of_showtime(
+    db: Session, showtime_id: int, statuses: Sequence[str]
+) -> list[ReservationRow]:
+    placeholders, params = sql.in_params("status", statuses)
+    return sql.query(
+        db,
+        ReservationRow,
+        f"""
+        SELECT {_COLUMNS} FROM reservations
+        WHERE showtime_id = :showtime_id AND status IN ({placeholders})
+        ORDER BY id
         """,
-        reservation_id=reservation_id,
+        showtime_id=showtime_id,
+        **params,
     )

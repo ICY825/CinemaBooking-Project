@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 from sqlalchemy.orm import Session
 
@@ -28,6 +28,7 @@ from app.core.config import settings
 from app.core.exceptions import invalid_state, permission_denied, resource_not_found
 from app.middleware.error_handler import AppError
 from app.modules.bookings import repository as bookings_repository
+from app.modules.bookings import tickets as ticket_codes
 from app.modules.bookings.repository import ReservationRow
 from app.modules.bookings.schemas import (
     ComboLineOut,
@@ -38,8 +39,10 @@ from app.modules.bookings.schemas import (
     TicketOut,
 )
 from app.modules.concessions import service as combos_service
+from app.modules.invoices import service as invoices_service
 from app.modules.promotions import service as vouchers_service
 from app.modules.showtimes import service as showtimes_service
+from app.modules.users import service as users_service
 from app.modules.users.repository import UserRow
 
 
@@ -86,6 +89,8 @@ def _view(db: Session, reservation: ReservationRow) -> ReservationOut:
         TicketOut(
             id=t.id,
             code=t.code,
+            qr=ticket_codes.qr_payload(t.code),
+            exchanged_from_id=t.exchanged_from_id,
             seat_id=by_showtime_seat[t.showtime_seat_id].seat_id,
             row_label=by_showtime_seat[t.showtime_seat_id].row_label,
             col_number=by_showtime_seat[t.showtime_seat_id].col_number,
@@ -147,42 +152,54 @@ def _view(db: Session, reservation: ReservationRow) -> ReservationOut:
 # ---- Tạo đơn, giữ ghế ------------------------------------------------------------------
 
 
-def create_reservation(db: Session, *, user: UserRow, body: ReservationCreate) -> ReservationOut:
-    now = _now()
-    showtime = showtimes_service.bookable_showtime(db, body.showtime_id)
-    limit = settings.MAX_PENDING_RESERVATIONS_PER_USER
-    if bookings_repository.count_active_pending(db, user.id, now) >= limit:
-        raise reservation_limit_reached(limit)
+def new_reservation(
+    db: Session,
+    *,
+    showtime_id: int,
+    seat_ids: list[int],
+    combos: list[tuple[int, int]],
+    voucher_code: str | None,
+    user_id: int | None,
+    created_by_id: int | None,
+    channel: SalesChannel,
+    exchange_ticket_id: int | None = None,
+    exchange_credit: Decimal = Decimal(0),
+) -> int:
+    """Tạo đơn `pending` và giữ ghế (không commit; lỗi thì đã rollback). Dùng chung cho đặt vé
+    online, bán tại quầy (task 6.1) và đơn bù chênh lệch khi đổi vé (task 5.3).
 
+    `exchange_credit`: tiền vé cũ được trừ vào đơn đổi vé (không hoàn phần dư, SPEC mục 8).
+    """
+    now = _now()
+    showtime = showtimes_service.bookable_showtime(db, showtime_id)
     expires_at = now + timedelta(minutes=settings.SEAT_HOLD_MINUTES)
     reservation_id = bookings_repository.create(
         db,
         code=_new_code(db),
-        user_id=user.id,
-        created_by_id=None,
+        user_id=user_id,
+        created_by_id=created_by_id,
         showtime_id=showtime.id,
-        channel=SalesChannel.ONLINE,
+        channel=channel,
         expires_at=expires_at,
+        exchange_ticket_id=exchange_ticket_id,
     )
-    seat_ids = sorted(body.seat_ids)  # cùng thứ tự khoá dòng giữa các request, ít deadlock
     showtimes_service.hold_seats(
         db,
         showtime_id=showtime.id,
-        seat_ids=seat_ids,
+        seat_ids=sorted(seat_ids),  # cùng thứ tự khoá dòng giữa các request, ít deadlock
         reservation_id=reservation_id,
         hold_until=expires_at,
     )
-
     try:
-        lines = combos_service.price_lines(db, [(c.combo_id, c.quantity) for c in body.combos])
+        lines = combos_service.price_lines(db, combos)
         seats = showtimes_service.reserved_seats(db, showtime.id, reservation_id)
         subtotal = sum((s.price for s in seats), Decimal(0)) + sum(
             (ln.line_total for ln in lines), Decimal(0)
         )
         voucher_id: int | None = None
-        discount = Decimal(0)
-        if body.voucher_code:
-            voucher_id, discount = vouchers_service.redeem(db, body.voucher_code, subtotal)
+        discount = min(exchange_credit, subtotal)
+        if voucher_code:
+            voucher_id, discount = vouchers_service.redeem(db, voucher_code, subtotal)
     except AppError:
         db.rollback()  # nhả luôn ghế vừa giữ
         raise
@@ -197,8 +214,25 @@ def create_reservation(db: Session, *, user: UserRow, body: ReservationCreate) -
         total=subtotal - discount,
         voucher_id=voucher_id,
     )
+    return reservation_id
+
+
+def create_reservation(db: Session, *, user: UserRow, body: ReservationCreate) -> ReservationOut:
+    limit = settings.MAX_PENDING_RESERVATIONS_PER_USER
+    if bookings_repository.count_active_pending(db, user.id, _now()) >= limit:
+        raise reservation_limit_reached(limit)
+    reservation_id = new_reservation(
+        db,
+        showtime_id=body.showtime_id,
+        seat_ids=body.seat_ids,
+        combos=[(c.combo_id, c.quantity) for c in body.combos],
+        voucher_code=body.voucher_code,
+        user_id=user.id,
+        created_by_id=None,
+        channel=SalesChannel.ONLINE,
+    )
     db.commit()
-    showtimes_service.notify_seats(showtime.id, "held", seat_ids)
+    showtimes_service.notify_seats(body.showtime_id, "held", sorted(body.seat_ids))
     return _view(db, expect(bookings_repository.get(db, reservation_id)))
 
 
@@ -232,6 +266,11 @@ def _get_visible(db: Session, user: UserRow, reservation_id: int) -> Reservation
     return reservation
 
 
+def visible_row(db: Session, user: UserRow, reservation_id: int) -> ReservationRow:
+    """Đơn mà người dùng được xem (chủ đơn, admin, nhân viên đúng rạp); không thì 404."""
+    return _get_visible(db, user, reservation_id)
+
+
 def get_reservation(db: Session, *, user: UserRow, reservation_id: int) -> ReservationOut:
     return _view(db, _get_visible(db, user, reservation_id))
 
@@ -254,17 +293,27 @@ def list_my_reservations(
 # ---- Huỷ, hết hạn ----------------------------------------------------------------------
 
 
-def _close(db: Session, reservation: ReservationRow, new_status: ReservationStatus) -> bool:
-    """Đóng đơn `pending`: nhả ghế, trả lượt voucher, commit, phát sự kiện. Trả False nếu đơn
-    đã được luồng khác xử lý trước."""
+def close_pending(
+    db: Session, reservation: ReservationRow, new_status: ReservationStatus
+) -> list[int] | None:
+    """Đóng đơn `pending` (không commit): đổi trạng thái có điều kiện, nhả ghế, trả lượt
+    voucher. Trả ghế đã nhả; None nếu đơn đã được luồng khác xử lý trước."""
     if not bookings_repository.change_status(
         db, reservation.id, from_status=ReservationStatus.PENDING, to_status=new_status
     ):
-        db.rollback()
-        return False
+        return None
     released = showtimes_service.release_seats(db, reservation.id)
     if reservation.voucher_id is not None:
         vouchers_service.give_back(db, reservation.voucher_id)
+    return released
+
+
+def _close(db: Session, reservation: ReservationRow, new_status: ReservationStatus) -> bool:
+    """`close_pending` + commit + phát sự kiện ghế."""
+    released = close_pending(db, reservation, new_status)
+    if released is None:
+        db.rollback()
+        return False
     db.commit()
     showtimes_service.notify_seats(reservation.showtime_id, "available", released)
     return True
@@ -341,9 +390,48 @@ def confirm_paid(db: Session, reservation_id: int) -> list[int] | None:
     bookings_repository.insert_tickets(
         db,
         reservation_id,
-        [(s.showtime_seat_id, secrets.token_urlsafe(32), s.price) for s in sold],
+        [
+            (s.showtime_seat_id, ticket_codes.new_code(), s.price, paid)
+            for s, paid in _paid_shares(db, reservation, sold)
+        ],
+        exchanged_from_id=reservation.exchange_ticket_id,
     )
+    if reservation.exchange_ticket_id is not None:
+        _retire_exchanged_ticket(db, reservation.exchange_ticket_id)
+    invoices_service.issue(
+        db,
+        reservation_id=reservation_id,
+        subtotal=reservation.subtotal,
+        discount=reservation.discount,
+        total=reservation.total,
+    )
+    if reservation.user_id is not None:
+        users_service.add_loyalty_points(
+            db, reservation.user_id, int(reservation.total // settings.LOYALTY_VND_PER_POINT)
+        )
     return [s.seat_id for s in sold]
+
+
+def _paid_shares(
+    db: Session, reservation: ReservationRow, sold: list[showtimes_service.SoldSeat]
+) -> list[tuple[showtimes_service.SoldSeat, Decimal]]:
+    """Tiền khách thực trả cho từng vé: giá vé chia theo tỉ lệ `total / subtotal` của đơn (giảm
+    giá phân bổ đều cho vé và combo), làm tròn xuống đến đồng. Vé đổi = tiền vé cũ + chênh lệch."""
+    if reservation.exchange_ticket_id is not None:
+        old = bookings_repository.get_ticket(db, reservation.exchange_ticket_id)
+        credit = old.paid_amount if old else Decimal(0)
+        return [(s, credit + reservation.total) for s in sold]
+    if reservation.subtotal <= 0:
+        return [(s, Decimal(0)) for s in sold]
+    ratio = reservation.total / reservation.subtotal
+    return [(s, (s.price * ratio).quantize(Decimal(1), rounding=ROUND_DOWN)) for s in sold]
+
+
+def _retire_exchanged_ticket(db: Session, ticket_id: int) -> None:
+    """Vé cũ của một lần đổi vé: huỷ vé và trả ghế cũ về trống (định nghĩa ở task 5.3)."""
+    from app.modules.bookings import refund_service  # tránh import vòng khi nạp module
+
+    refund_service.retire_for_exchange(db, ticket_id)
 
 
 def mark_refunded(db: Session, reservation_id: int) -> list[int]:

@@ -163,3 +163,19 @@ def set_password_and_revoke(db: Session, user_id: int, password_hash: str) -> No
         id=user_id,
         password_hash=password_hash,
     )
+
+
+def add_loyalty_points(db: Session, user_id: int, points: int) -> None:
+    """Cộng (hoặc trừ khi `points` âm) điểm thành viên, không để âm."""
+    sql.execute(
+        db,
+        """
+        UPDATE users
+        SET loyalty_points = CASE WHEN loyalty_points + :points < 0 THEN 0
+                                  ELSE loyalty_points + :points END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = :id
+        """,
+        id=user_id,
+        points=points,
+    )

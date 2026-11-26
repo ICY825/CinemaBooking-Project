@@ -52,6 +52,10 @@ warn_unused_ignores = true
 warn_unreachable = true
 exclude = ["migrations/versions/"]
 
+[[tool.mypy.overrides]]
+module = ["qrcode", "qrcode.*"]  # thư viện không kèm type stub
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
