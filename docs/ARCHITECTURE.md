@@ -329,7 +329,7 @@ sequenceDiagram
 - **Request ID:** `X-Request-ID` đi từ Nginx → log truy cập → header response → cột `audit_logs.request_id`, nên từ một dòng audit tìm được đúng dòng log.
 - **Audit:** `record_audit` ghi trong transaction nghiệp vụ; audit lỗi thì thay đổi cũng rollback. `before/after` qua `redact` và bỏ `password_hash`, `token_version`.
 - **Khoá lạc quan:** client gửi `row_version`; `update_versioned` kiểm và tăng trong cùng câu UPDATE; sai phiên bản trả `409 VERSION_CONFLICT`.
-- **Rate limit:** Redis, cửa sổ cố định, khoá theo IP đã băm. Đăng nhập 10 lần/phút, quên mật khẩu 5 lần/15 phút, còn lại 120 lần/phút. Redis lỗi: hai route nhạy cảm trả 503, route khác vẫn chạy.
+- **Rate limit:** Redis, cửa sổ cố định, khoá theo IP đã băm. Đăng nhập 10 lần/phút, quên mật khẩu 5 lần/15 phút, giữ ghế 10 lần/phút theo người dùng (khoá theo `sub` của access token), còn lại 120 lần/phút. Redis lỗi: hai route nhạy cảm trả 503, route khác vẫn chạy.
 - **Logging:** một dòng mỗi request (method, mẫu route, status, thời gian, actor, request_id), không có body; `SensitiveDataFilter` che key nhạy cảm.
 - **Thời gian và tiền:** DB lưu UTC (`timestamptz`), hiển thị `Asia/Ho_Chi_Minh`; tiền `NUMERIC(12,2)` và `Decimal`.
 

@@ -50,6 +50,8 @@ Import `postman/CinemaBooking.postman_collection.json` (biến `baseUrl` mặc �
 npx -y newman@6 run postman/CinemaBooking.postman_collection.json --env-var baseUrl=http://localhost:8000
 ```
 
+Chạy qua Nginx của Docker (có rate limit thật) thì dùng `make api-test`: lệnh này giãn 600 ms giữa các request để cả collection không tự chạm giới hạn 120 request/phút.
+
 ## Test
 
 ```bash

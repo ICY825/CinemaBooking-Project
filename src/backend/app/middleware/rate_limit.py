@@ -5,8 +5,12 @@ nhận `X-Forwarded-For` từ đúng Nginx (`FORWARDED_ALLOW_IPS` trong compose)
 cổng API cũng không giả IP để né giới hạn được.
 
 Redis lỗi: route nhạy cảm (đăng nhập, quên mật khẩu) trả 503 thay vì bỏ giới hạn; route
-thường vẫn chạy. API giữ ghế có giới hạn riêng theo IP ở đây, cộng thêm giới hạn theo người
-dùng nằm trong DB (`MAX_PENDING_RESERVATIONS_PER_USER`), nên Redis sập vẫn không giữ ghế tràn lan.
+thường vẫn chạy.
+
+Giới hạn `per_user` (API giữ ghế, PRD NFR3: 10 lần/phút/người) đếm theo `sub` của access token
+(chỉ kiểm chữ ký, không truy cập DB); thiếu hoặc sai token thì đếm theo IP như thường. Ngoài ra
+số đơn đang giữ ghế của một người còn bị giới hạn trong DB (`MAX_PENDING_RESERVATIONS_PER_USER`),
+nên Redis sập vẫn không giữ ghế tràn lan.
 """
 
 from __future__ import annotations
@@ -22,6 +26,8 @@ from redis.asyncio import Redis
 from redis.asyncio import from_url as redis_from_url
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.security import TokenError, decode_token
+
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +36,7 @@ logger = logging.getLogger(__name__)
 class RateLimit:
     requests: int
     window_seconds: int
+    per_user: bool = False  # đếm theo người dùng đăng nhập thay vì theo IP
 
     def __post_init__(self) -> None:
         if self.requests < 1 or self.window_seconds < 1:
@@ -40,8 +47,20 @@ DEFAULT_RATE_LIMIT = RateLimit(120, 60)
 DEFAULT_ROUTE_LIMITS: dict[tuple[str, str], RateLimit] = {
     ("POST", "/api/v1/auth/login"): RateLimit(10, 60),
     ("POST", "/api/v1/auth/forgot-password"): RateLimit(5, 900),
-    ("POST", "/api/v1/reservations"): RateLimit(20, 60),
+    ("POST", "/api/v1/reservations"): RateLimit(10, 60, per_user=True),
 }
+
+
+def _identity(scope: Scope, limit: RateLimit) -> str:
+    if limit.per_user:
+        for name, value in scope.get("headers", []):
+            if name == b"authorization" and value[:7].lower() == b"bearer ":
+                try:
+                    return f"user:{decode_token(value[7:].decode(), 'access').sub}"
+                except TokenError:
+                    break  # token hết hạn/sai: endpoint sẽ trả 401, vẫn đếm theo IP
+    client = scope.get("client")
+    return f"ip:{client[0] if client else 'unknown'}"
 
 
 class RateLimitMiddleware:
@@ -132,8 +151,7 @@ class RateLimitMiddleware:
         now = int(time.time())
         window = now // limit.window_seconds
         retry_after = max(1, (window + 1) * limit.window_seconds - now)
-        client = scope.get("client")
-        identity = hashlib.sha256((client[0] if client else "unknown").encode()).hexdigest()
+        identity = hashlib.sha256(_identity(scope, limit).encode()).hexdigest()
         route = hashlib.sha256(f"{method}:{path}".encode()).hexdigest()[:20]
         key = f"{self.key_prefix}:{route}:{identity}:{window}"
 

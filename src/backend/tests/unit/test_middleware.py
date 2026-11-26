@@ -17,9 +17,11 @@ from app.middleware import (
 class FakePipeline:
     def __init__(self, redis: FakeRedis) -> None:
         self.redis = redis
+        self.key = ""
 
     def incr(self, key: str) -> FakePipeline:
         self.redis.keys.append(key)
+        self.key = key
         return self
 
     def expire(self, key: str, seconds: int) -> FakePipeline:
@@ -28,13 +30,13 @@ class FakePipeline:
     async def execute(self) -> list[int | bool]:
         if self.redis.unavailable:
             raise ConnectionError("Redis không chạy")
-        self.redis.count += 1
-        return [self.redis.count, True]
+        self.redis.counts[self.key] = self.redis.counts.get(self.key, 0) + 1
+        return [self.redis.counts[self.key], True]
 
 
 class FakeRedis:
     def __init__(self, *, unavailable: bool = False) -> None:
-        self.count = 0
+        self.counts: dict[str, int] = {}  # đếm riêng theo khoá như INCR của Redis
         self.keys: list[str] = []
         self.unavailable = unavailable
 
@@ -49,13 +51,20 @@ def _app(redis: FakeRedis | None = None, default_limit: RateLimit | None = None)
         app.add_middleware(
             RateLimitMiddleware,
             redis=redis,  # type: ignore[arg-type]
-            route_limits={("POST", "/login"): RateLimit(2, 60)},
+            route_limits={
+                ("POST", "/login"): RateLimit(2, 60),
+                ("POST", "/book"): RateLimit(1, 60, per_user=True),
+            },
             default_limit=default_limit,
         )
     app.add_middleware(RequestIDMiddleware)
 
     @app.post("/login")
     def login() -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.post("/book")
+    def book() -> dict[str, bool]:
         return {"ok": True}
 
     @app.get("/open")
@@ -129,3 +138,23 @@ def test_rate_limit_fails_closed_on_sensitive_route_only():
     assert res.status_code == 503
     assert res.json()["error"]["code"] == "DEPENDENCY_UNAVAILABLE"
     assert client.get("/open").status_code == 200
+
+
+def test_per_user_limit_counts_by_token_subject_not_ip():
+    from datetime import timedelta
+
+    from app.core.security import create_token
+
+    redis = FakeRedis()
+    client = TestClient(_app(redis))
+
+    def book(user_id: int | None):
+        token = create_token(user_id, "access", 0, timedelta(minutes=5)) if user_id else None
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        return client.post("/book", headers=headers)
+
+    assert book(1).status_code == 200
+    assert book(1).status_code == 429  # cùng người: hết lượt
+    assert book(2).status_code == 200  # người khác cùng IP vẫn được
+    assert book(None).status_code == 200  # không token: đếm theo IP
+    assert book(None).status_code == 429

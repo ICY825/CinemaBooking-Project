@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.common.enums import AgeRating, DayType, ScreenFormat, SeatType, UserRole
+from app.common.enums import AgeRating, DayType, DiscountType, ScreenFormat, SeatType, UserRole
 from app.core.constants import LOCAL_TZ
 from app.core.database import SessionLocal, truncate_tables
 from app.core.security import hash_password
@@ -36,12 +36,14 @@ from app.models import (
     Auditorium,
     Base,
     Cinema,
+    Combo,
     Genre,
     Holiday,
     Movie,
     PriceRule,
     Seat,
     User,
+    Voucher,
 )
 from app.modules.showtimes import service as showtimes_service
 from app.modules.showtimes.schemas import ShowtimeCreate
@@ -87,6 +89,19 @@ HOLIDAYS = [
     (date(2027, 4, 16), "Giỗ Tổ Hùng Vương"),
     (date(2027, 4, 30), "Ngày Giải phóng miền Nam"),
     (date(2027, 5, 1), "Quốc tế Lao động"),
+]
+
+
+COMBOS = [
+    ("Bắp ngọt lớn", "1 bắp ngọt cỡ lớn", 55000),
+    ("Combo 1 bắp 2 nước", "1 bắp lớn + 2 nước ngọt 22oz", 99000),
+    ("Combo gia đình", "2 bắp lớn + 4 nước ngọt 22oz", 179000),
+]
+
+# (mã, mô tả, loại, giá trị, giảm tối đa, đơn tối thiểu)
+VOUCHERS = [
+    ("CHAOBAN", "Giảm 10% cho khách mới, tối đa 30.000đ", DiscountType.PERCENT, 10, 30000, 0),
+    ("GIAM20K", "Giảm 20.000đ cho đơn từ 150.000đ", DiscountType.AMOUNT, 20000, None, 150000),
 ]
 
 
@@ -160,7 +175,7 @@ def run(db: Session) -> None:
         if not movie.genres:
             movie.genres = [get_or_create(db, Genre, name=g) for g in genre_names]
 
-    seed_pricing(db)
+    seed_pricing_and_promotions(db)
     db.commit()
 
     # Vài suất ngày mai để `GET /showtimes` có dữ liệu ngay.
@@ -169,7 +184,7 @@ def run(db: Session) -> None:
     schedule_days(db, admin.id, cinema.auditoriums, list(movies), days=1, slots=(10, 14, 19))
 
 
-def seed_pricing(db: Session) -> None:
+def seed_pricing_and_promotions(db: Session) -> None:
     for name, criteria, surcharge, priority in PRICE_RULES:
         get_or_create(
             db,
@@ -179,6 +194,23 @@ def seed_pricing(db: Session) -> None:
         )
     for day, name in HOLIDAYS:
         get_or_create(db, Holiday, day=day, defaults={"name": name})
+    for name, description, price in COMBOS:
+        get_or_create(
+            db, Combo, name=name, defaults={"description": description, "price": Decimal(price)}
+        )
+    for code, description, kind, value, cap, minimum in VOUCHERS:
+        get_or_create(
+            db,
+            Voucher,
+            code=code,
+            defaults={
+                "description": description,
+                "discount_type": kind,
+                "discount_value": Decimal(value),
+                "max_discount": Decimal(cap) if cap is not None else None,
+                "min_subtotal": Decimal(minimum),
+            },
+        )
 
 
 def schedule_days(

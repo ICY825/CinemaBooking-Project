@@ -71,5 +71,7 @@ smoke:  ## Kiểm tra nhanh API qua Nginx
 	curl -fsS http://localhost:$${HTTP_PORT:-8080}/health && echo "" && echo "OK"
 
 api-test:  ## Chạy Postman collection qua Nginx (postman/ không commit, xem README)
+	# Qua Nginx có rate limit thật (120 request/phút/IP, đăng nhập 10 lần/phút): giãn 600 ms
+	# giữa các request để cả collection (~120 request) không tự chạm giới hạn.
 	npx -y newman@6 run postman/CinemaBooking.postman_collection.json \
-		--env-var baseUrl=http://localhost:$${HTTP_PORT:-8080}
+		--env-var baseUrl=http://localhost:$${HTTP_PORT:-8080} --delay-request 600

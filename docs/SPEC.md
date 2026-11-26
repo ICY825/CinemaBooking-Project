@@ -83,7 +83,7 @@ Mọi lỗi có dạng:
   | `user.manage`, `audit.read`, `catalog.manage`, `showtime.manage`, `report.read` | ✓ | | |
   | `pos.sell`, `ticket.checkin` | ✓ | ✓ (chỉ rạp của mình) | |
 
-- **Rate limit** (theo IP, Redis): `POST /auth/login` 10 lần/phút, `POST /auth/forgot-password` 5 lần/15 phút, route khác 120 lần/phút. *(Planned, task 4.2)* `POST /reservations` 10 lần/phút theo `user_id`.
+- **Rate limit** (theo IP, Redis): `POST /auth/login` 10 lần/phút, `POST /auth/forgot-password` 5 lần/15 phút, route khác 120 lần/phút. `POST /reservations` 10 lần/phút theo người dùng (`sub` của access token; thiếu/sai token thì theo IP).
 
 ## 5. Tài khoản và audit — SP-02 (Implemented)
 
@@ -109,7 +109,7 @@ Mọi lỗi có dạng:
 - **Huỷ** (`POST /reservations/{id}/cancel`, chủ đơn hoặc admin, chỉ đơn `pending`) và **hết hạn** dùng chung một bước: đổi trạng thái có điều kiện `WHERE status = 'pending'` (khách huỷ và job hết hạn tranh nhau thì chỉ một bên thắng), nhả ghế đơn còn giữ (ghế đã bị đơn khác lấy sau khi hết hạn thì không đụng), trả lượt voucher.
 - **Xem đơn:** chủ đơn, admin, nhân viên của rạp chiếu suất đó (PRD BR5); người khác nhận `404`. Đơn quá hạn mà job chưa xử lý được đóng ngay khi xem.
 - **Realtime** (`WS /api/v1/ws/showtimes/{id}`): gửi ảnh chụp `{"type": "snapshot", "seats": [{seat_id, status}]}` rồi mỗi lần giữ/nhả ghế gửi `{"type": "seats", "status", "seat_ids"}`, chỉ sau khi commit. Hub chạy trong tiến trình API (`app/modules/showtimes/realtime.py`); nhiều tiến trình thì thay bằng Redis pub/sub.
-- **Rate limit:** `POST /reservations` 20 lần/phút/IP (Redis), cộng giới hạn số đơn đang giữ theo người dùng nằm trong DB.
+- **Rate limit:** `POST /reservations` 10 lần/phút theo người dùng (PRD NFR3, Redis), cộng giới hạn số đơn đang giữ theo người dùng nằm trong DB.
 - Database là nơi quyết định cuối cùng. Redis chỉ làm các việc phụ: (a) có thể thêm `SET NX` để từ chối sớm khi quá tải, (b) pub/sub đẩy trạng thái ghế lên WebSocket, (c) rate limit. Vì vậy Redis có sập thì vẫn không bán trùng ghế.
 - Khi thanh toán xong: `UPDATE ... SET status='sold' WHERE reservation_id=:rid AND held_until >= now()`. Nếu lúc đó ghế đã hết hạn giữ, đơn chuyển sang trạng thái hoàn tiền tự động.
 - Job nền chạy mỗi `EXPIRE_JOB_INTERVAL_SECONDS` (30 giây) trong tiến trình API (tạm thay Celery beat, task 3.4): chuyển đơn quá hạn sang `expired` và nhả ghế. Job này có chạy chậm cũng không sao, vì câu UPDATE ở trên đã coi ghế hết hạn là ghế trống.
