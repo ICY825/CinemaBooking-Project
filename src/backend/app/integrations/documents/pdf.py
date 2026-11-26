@@ -45,8 +45,9 @@ def _strip_accents(text: str) -> str:
 
 
 class _Document(FPDF):
-    def __init__(self) -> None:
-        super().__init__(format=(148, 210))  # A5 (mm)
+    def __init__(self, *, landscape: bool = False) -> None:
+        # A5 dọc cho vé/hoá đơn; A4 ngang cho bảng báo cáo (mm).
+        super().__init__(format=(297, 210) if landscape else (148, 210))
         self.set_auto_page_break(auto=True, margin=12)
         fonts = _font_files()
         self.unicode = fonts is not None
@@ -188,3 +189,47 @@ def invoice_pdf(invoice: InvoiceDoc) -> bytes:
     pdf.ln(3)
     pdf.write_line("Giá đã gồm thuế GTGT. Cảm ơn quý khách!", size=8, height=4.5)
     return pdf.output_bytes()
+
+
+def table_pdf(
+    *,
+    title: str,
+    subtitle: str,
+    header: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    footer: Sequence[str] | None = None,
+) -> bytes:
+    """Bảng báo cáo (A4 ngang): cột đầu rộng, các cột số căn phải."""
+    doc = _Document(landscape=True)
+    doc.add_page()
+    doc.write_line(title, size=14, bold=True, height=8)
+    doc.write_line(subtitle, size=9)
+    doc.ln(2)
+    width = doc.w - doc.l_margin - doc.r_margin
+    first = width * 0.4
+    other = (width - first) / max(1, len(header) - 1)
+
+    def line(cells: Sequence[str], *, bold: bool = False) -> None:
+        doc.set_font(doc.family, "B" if bold else "", 9)
+        for i, cell in enumerate(cells):
+            text = doc.text(cell)
+            if i == 0:
+                doc.cell(first, 7, text[:70], border="B")
+            else:
+                last = i == len(cells) - 1
+                doc.cell(
+                    other,
+                    7,
+                    text,
+                    border="B",
+                    align="R",
+                    new_x="LMARGIN" if last else "RIGHT",
+                    new_y="NEXT" if last else "TOP",
+                )
+
+    line(header, bold=True)
+    for row in rows:
+        line(row)
+    if footer:
+        line(footer, bold=True)
+    return doc.output_bytes()
