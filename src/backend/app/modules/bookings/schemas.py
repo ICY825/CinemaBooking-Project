@@ -59,9 +59,21 @@ class ComboLineOut(BaseModel):
     line_total: MoneyOut
 
 
+class TicketOut(BaseModel):
+    """Vé của đơn đã thanh toán. `code` là mã in trong QR (task 5.2 thêm chữ ký và PDF)."""
+
+    id: int
+    code: str
+    seat_id: int
+    row_label: str
+    col_number: int
+    price: MoneyOut
+    status: str
+
+
 class ReservationOut(BaseModel):
-    """`seats`: ghế đang giữ (pending) hoặc đã mua (confirmed); đơn đã huỷ/hết hạn đã nhả ghế
-    nên danh sách rỗng, số tiền vẫn giữ để đối chiếu."""
+    """`seats`: ghế đang giữ (pending) hoặc đã mua (confirmed); đơn đã huỷ/hết hạn/hoàn tiền
+    đã nhả ghế nên danh sách rỗng, số tiền vẫn giữ để đối chiếu."""
 
     id: int
     code: str
@@ -76,5 +88,6 @@ class ReservationOut(BaseModel):
     total: MoneyOut
     expires_at: datetime | None
     seconds_left: int | None  # thời gian giữ ghế còn lại (pending)
+    tickets: list[TicketOut]  # có khi đơn đã thanh toán (confirmed)
     created_at: datetime
     row_version: int

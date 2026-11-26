@@ -609,6 +609,7 @@ def delete_holiday(db: Session, *, actor_id: int, day: date, ip: str | None) -> 
 
 @dataclass(frozen=True)
 class ReservedSeat:
+    showtime_seat_id: int
     seat_id: int
     row_label: str
     col_number: int
@@ -684,6 +685,7 @@ def reserved_seats(db: Session, showtime_id: int, reservation_id: int) -> list[R
     seats = cinemas_service.seats_by_id(db, showtime.auditorium_id)
     result = [
         ReservedSeat(
+            showtime_seat_id=r.id,
             seat_id=r.seat_id,
             row_label=seats[r.seat_id].row_label,
             col_number=seats[r.seat_id].col_number,
@@ -713,3 +715,26 @@ def seat_statuses(db: Session, showtime_id: int) -> list[dict[str, Any]]:
             status = ShowtimeSeatStatus.AVAILABLE.value
         result.append({"seat_id": item.seat_id, "status": status})
     return result
+
+
+@dataclass(frozen=True)
+class SoldSeat:
+    showtime_seat_id: int
+    seat_id: int
+    price: Decimal
+
+
+def sell_seats(db: Session, reservation_id: int) -> list[SoldSeat]:
+    """Bán các ghế đơn đang giữ (trong transaction của caller). Rỗng nghĩa là không bán được."""
+    return [
+        SoldSeat(showtime_seat_id=r.id, seat_id=r.seat_id, price=r.price)
+        for r in showtimes_repository.sell_held_seats(db, reservation_id, _now())
+    ]
+
+
+def held_seat_count(db: Session, reservation_id: int) -> int:
+    return sum(
+        1
+        for r in showtimes_repository.seats_of_reservation(db, reservation_id)
+        if r.status == ShowtimeSeatStatus.HELD
+    )

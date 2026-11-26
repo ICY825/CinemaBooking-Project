@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.common import db as sql
-from app.common.enums import ReservationStatus
+from app.common.enums import ReservationStatus, TicketStatus
 from app.common.utils.pagination import PageParams
 
 
@@ -223,4 +223,53 @@ def combo_lines(db: Session, reservation_ids: Sequence[int]) -> list[ComboLineRo
         ORDER BY id
         """,
         **params,
+    )
+
+
+# ---- Vé (task 5.1–5.2) -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TicketRow:
+    id: int
+    reservation_id: int
+    showtime_seat_id: int
+    code: str
+    price: Decimal
+    status: str
+    checked_in_at: datetime | None
+
+
+def insert_tickets(
+    db: Session, reservation_id: int, tickets: Sequence[tuple[int, str, Decimal]]
+) -> None:
+    """`tickets` = [(showtime_seat_id, code, price)]."""
+    sql.execute_many(
+        db,
+        """
+        INSERT INTO tickets (reservation_id, showtime_seat_id, code, price, status)
+        VALUES (:reservation_id, :showtime_seat_id, :code, :price, :status)
+        """,
+        [
+            {
+                "reservation_id": reservation_id,
+                "showtime_seat_id": seat,
+                "code": code,
+                "price": price,
+                "status": TicketStatus.VALID,
+            }
+            for seat, code, price in tickets
+        ],
+    )
+
+
+def tickets_of(db: Session, reservation_id: int) -> list[TicketRow]:
+    return sql.query(
+        db,
+        TicketRow,
+        """
+        SELECT id, reservation_id, showtime_seat_id, code, price, status, checked_in_at
+        FROM tickets WHERE reservation_id = :reservation_id ORDER BY id
+        """,
+        reservation_id=reservation_id,
     )

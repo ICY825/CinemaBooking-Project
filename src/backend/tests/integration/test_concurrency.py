@@ -114,3 +114,62 @@ def test_overlapping_multi_seat_requests_never_double_book(db, setup):
     assert set(by_reservation) == set(winners)
     assert all(count == 2 for count in by_reservation.values())
     assert len(held) == 2 * len(winners)
+
+
+def test_concurrent_duplicate_ipn_confirms_once(db, setup):
+    """Cổng gửi lặp cùng một IPN thành công trên 10 luồng: đúng một lần xác nhận, số vé bằng số
+    ghế, các lần còn lại là `duplicate`."""
+    from app.core.config import settings
+    from app.integrations.payments import mock
+    from app.models import Ticket
+    from app.modules.payments import repository as payments_repository
+    from app.modules.payments import service as payments_service
+    from app.modules.payments.schemas import MockIpn
+
+    showtime_id, seat_ids, make_session = setup
+    user = f.make_user(db, UserRole.CUSTOMER)
+    with make_session() as session:
+        row = users_repository.get_by_id(session, user.id)
+        reservation = bookings_service.create_reservation(
+            session,
+            user=row,
+            body=ReservationCreate(showtime_id=showtime_id, seat_ids=seat_ids[:2]),
+        )
+        payments_repository.create(
+            session,
+            reservation_id=reservation.id,
+            provider="mock",
+            amount=Decimal(reservation.total),
+            idempotency_key="ipn-race",
+        )
+        session.commit()
+    amount = int(reservation.total)
+    body = MockIpn(
+        txn_ref="ipn-race",
+        transaction_id="TX-RACE",
+        amount=amount,
+        status="success",
+        signature=mock.sign(settings.PAYMENT_MOCK_SECRET, "ipn-race", "TX-RACE", amount, "success"),
+    )
+
+    barrier = threading.Barrier(10)
+    results: list[str] = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        with make_session() as session:
+            barrier.wait()
+            outcome = payments_service.handle_mock_ipn(session, body).result
+        with lock:
+            results.append(outcome)
+
+    threads = [threading.Thread(target=worker) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+
+    assert Counter(results) == {"confirmed": 1, "duplicate": 9}
+    db.expire_all()
+    assert db.query(Ticket).filter_by(reservation_id=reservation.id).count() == 2
+    assert db.get(Reservation, reservation.id).status == "confirmed"

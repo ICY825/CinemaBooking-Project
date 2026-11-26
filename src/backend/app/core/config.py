@@ -29,6 +29,16 @@ class Settings(BaseSettings):
     BACKGROUND_JOBS_ENABLED: bool = True
     EXPIRE_JOB_INTERVAL_SECONDS: int = 30
 
+    # Thanh toán (task 5.1). Địa chỉ công khai của API để dựng URL trả về/IPN cho cổng.
+    PUBLIC_API_URL: str = "http://localhost:8000"
+    # Cổng giả: khoá ký kết quả. Cổng giả (checkout mock, IPN mock, simulate) bị tắt hẳn khi
+    # ENVIRONMENT=production, nên giá trị mặc định này không bao giờ bảo vệ tiền thật.
+    PAYMENT_MOCK_SECRET: str = "mock-payment-secret-chi-dung-cho-dev"  # noqa: S105
+    # VNPay sandbox: để trống TMN_CODE/HASH_SECRET thì tắt provider vnpay.
+    VNPAY_TMN_CODE: str = ""
+    VNPAY_HASH_SECRET: str = ""
+    VNPAY_PAY_URL: str = "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html"
+
     # SPA do Nginx phục vụ cùng origin với API; CORS chỉ cần khi mở frontend từ nơi khác.
     CORS_ORIGINS: list[str] = ["http://localhost:8080", "http://127.0.0.1:8080"]
     # Địa chỉ giao diện, dùng dựng liên kết trong email (đặt lại mật khẩu...).

@@ -431,6 +431,7 @@ def delete_holiday(db: Session, day: date) -> bool:
 
 @dataclass(frozen=True)
 class ReservedSeatRow:
+    id: int  # showtime_seats.id
     seat_id: int
     status: str
     held_until: datetime | None
@@ -504,7 +505,7 @@ def seats_of_reservation(db: Session, reservation_id: int) -> list[ReservedSeatR
         db,
         ReservedSeatRow,
         """
-        SELECT seat_id, status, held_until, price FROM showtime_seats
+        SELECT id, seat_id, status, held_until, price FROM showtime_seats
         WHERE reservation_id = :reservation_id
         ORDER BY seat_id
         """,
@@ -537,3 +538,44 @@ def release_held_seats(db: Session, reservation_id: int) -> list[int]:
         available=ShowtimeSeatStatus.AVAILABLE,
     )
     return seat_ids
+
+
+# ---- Bán ghế sau thanh toán (task 5.1) -------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SoldSeatRow:
+    id: int  # showtime_seats.id, vé tham chiếu cột này
+    seat_id: int
+    price: Decimal
+
+
+def sell_held_seats(db: Session, reservation_id: int, now: datetime) -> list[SoldSeatRow]:
+    """Chuyển ghế đơn đang giữ (chưa hết hạn) sang `sold` (SPEC mục 6, PRD BR3). Trả các ghế
+    vừa bán; caller so với số ghế của đơn để quyết định xác nhận hay hoàn tiền."""
+    rows = sql.query(
+        db,
+        SoldSeatRow,
+        """
+        SELECT id, seat_id, price FROM showtime_seats
+        WHERE reservation_id = :reservation_id AND status = :held AND held_until >= :now
+        ORDER BY seat_id
+        """,
+        reservation_id=reservation_id,
+        held=ShowtimeSeatStatus.HELD,
+        now=now,
+    )
+    sold = sql.execute(
+        db,
+        """
+        UPDATE showtime_seats
+        SET status = :sold, held_until = NULL, row_version = row_version + 1
+        WHERE reservation_id = :reservation_id AND status = :held AND held_until >= :now
+        """,
+        reservation_id=reservation_id,
+        held=ShowtimeSeatStatus.HELD,
+        sold=ShowtimeSeatStatus.SOLD,
+        now=now,
+    )
+    # Lệch số dòng (một ghế vừa bị đổi trạng thái ở nơi khác): báo không bán được, caller rollback.
+    return rows if sold == len(rows) else []

@@ -35,6 +35,7 @@ from app.modules.bookings.schemas import (
     ReservationOut,
     ReservedSeatOut,
     ShowtimeBrief,
+    TicketOut,
 )
 from app.modules.concessions import service as combos_service
 from app.modules.promotions import service as vouchers_service
@@ -80,6 +81,20 @@ def _view(db: Session, reservation: ReservationRow) -> ReservationOut:
         if reservation.voucher_id
         else None
     )
+    by_showtime_seat = {s.showtime_seat_id: s for s in seats}
+    tickets = [
+        TicketOut(
+            id=t.id,
+            code=t.code,
+            seat_id=by_showtime_seat[t.showtime_seat_id].seat_id,
+            row_label=by_showtime_seat[t.showtime_seat_id].row_label,
+            col_number=by_showtime_seat[t.showtime_seat_id].col_number,
+            price=t.price,
+            status=t.status,
+        )
+        for t in bookings_repository.tickets_of(db, reservation.id)
+        if t.showtime_seat_id in by_showtime_seat
+    ]
     seconds_left = None
     if reservation.status == ReservationStatus.PENDING and reservation.expires_at:
         seconds_left = max(0, int((reservation.expires_at - _now()).total_seconds()))
@@ -123,6 +138,7 @@ def _view(db: Session, reservation: ReservationRow) -> ReservationOut:
         total=reservation.total,
         expires_at=reservation.expires_at,
         seconds_left=seconds_left,
+        tickets=tickets,
         created_at=reservation.created_at,
         row_version=reservation.row_version,
     )
@@ -276,3 +292,76 @@ def expire_overdue(db: Session, *, limit: int = 200) -> int:
     if expired:
         logger.info("Đã nhả ghế của %d đơn hết hạn", expired)
     return expired
+
+
+# ---- Thanh toán (task 5.1): module payments gọi, chạy trong transaction của caller -------
+
+
+def reservation_for_checkout(db: Session, *, user: UserRow, reservation_id: int) -> ReservationRow:
+    """Đơn của chính khách, còn `pending`, còn hạn giữ ghế, suất còn bán."""
+    reservation = _get_visible(db, user, reservation_id)
+    if reservation.user_id != user.id:
+        raise permission_denied()
+    if reservation.status != ReservationStatus.PENDING:
+        raise invalid_state(f"Đơn đang ở trạng thái {reservation.status}, không thanh toán được.")
+    showtimes_service.bookable_showtime(db, reservation.showtime_id)
+    return reservation
+
+
+def get_row(db: Session, reservation_id: int) -> ReservationRow | None:
+    return bookings_repository.get(db, reservation_id)
+
+
+def view(db: Session, reservation_id: int) -> ReservationOut:
+    return _view(db, expect(bookings_repository.get(db, reservation_id)))
+
+
+def confirm_paid(db: Session, reservation_id: int) -> list[int] | None:
+    """Xác nhận đơn sau khi tiền về: `pending` -> `confirmed`, bán ghế, sinh vé. Không commit.
+
+    Trả danh sách ghế đã bán; `None` nghĩa là không xác nhận được (đơn đã huỷ/hết hạn, hoặc
+    ghế không còn giữ cho đơn) và caller phải rollback rồi hoàn tiền (PRD BR3).
+    """
+    reservation = bookings_repository.get(db, reservation_id)
+    if reservation is None or reservation.status != ReservationStatus.PENDING:
+        return None
+    if reservation.expires_at is None or reservation.expires_at < _now():
+        return None
+    expected = showtimes_service.held_seat_count(db, reservation_id)
+    if expected == 0 or not bookings_repository.change_status(
+        db,
+        reservation_id,
+        from_status=ReservationStatus.PENDING,
+        to_status=ReservationStatus.CONFIRMED,
+    ):
+        return None
+    sold = showtimes_service.sell_seats(db, reservation_id)
+    if len(sold) != expected:
+        return None
+    bookings_repository.insert_tickets(
+        db,
+        reservation_id,
+        [(s.showtime_seat_id, secrets.token_urlsafe(32), s.price) for s in sold],
+    )
+    return [s.seat_id for s in sold]
+
+
+def mark_refunded(db: Session, reservation_id: int) -> list[int]:
+    """Tiền đã về nhưng đơn không xác nhận được: chuyển đơn sang `refunded`, nhả ghế còn giữ,
+    trả lượt voucher nếu đơn còn `pending`. Không commit. Trả các ghế đã nhả.
+
+    Đơn đã `confirmed` (khách trả hai lần) giữ nguyên; chỉ giao dịch thừa bị hoàn.
+    """
+    reservation = bookings_repository.get(db, reservation_id)
+    if reservation is None or reservation.status == ReservationStatus.CONFIRMED:
+        return []
+    if not bookings_repository.change_status(
+        db, reservation_id, from_status=reservation.status, to_status=ReservationStatus.REFUNDED
+    ):
+        return []
+    if reservation.status != ReservationStatus.PENDING:
+        return []  # đơn huỷ/hết hạn đã nhả ghế và trả lượt voucher trước đó
+    released = showtimes_service.release_seats(db, reservation_id)
+    if reservation.voucher_id is not None:
+        vouchers_service.give_back(db, reservation.voucher_id)
+    return released
