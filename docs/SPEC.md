@@ -69,6 +69,12 @@ Mọi lỗi có dạng:
 | 422 | `CINEMA_REQUIRED` | tạo/sửa nhân viên không có rạp |
 | 422 | `RESET_TOKEN_INVALID` | liên kết đặt lại mật khẩu sai, hết hạn hoặc đã dùng |
 | 422 | `VOUCHER_INVALID` | mã giảm giá không dùng được; `details.reason` = `not_found` \| `inactive` \| `not_started` \| `expired` \| `min_subtotal` (kèm `min_subtotal`) \| `exhausted` |
+| 422 | `TICKET_INVALID` | QR sai định dạng/chữ ký, vé không tồn tại (422) hoặc vé đã huỷ/hoàn, suất đã huỷ (409) |
+| 409 | `TICKET_ALREADY_USED` | vé đã soát; `details.checked_in_at` |
+| 409 | `CHECKIN_WINDOW` | ngoài khoảng soát vé; `details.opens_at`, `details.closes_at` |
+| 403 | `WRONG_CINEMA` | nhân viên bán/soát vé của rạp khác |
+| 409 | `REFUND_NOT_ALLOWED` | vé không còn hiệu lực hoặc còn dưới 2 giờ trước giờ chiếu |
+| 409 | `EXCHANGE_NOT_ALLOWED` | vé đã đổi một lần, khác phim/cùng suất, hoặc còn dưới 2 giờ |
 | 429 | `RATE_LIMITED` | vượt giới hạn; header `Retry-After` (giây) |
 | 500 | `INTERNAL_SERVER_ERROR` | lỗi không lường trước; chi tiết chỉ nằm trong log theo `request_id` |
 | 503 | `DEPENDENCY_UNAVAILABLE` | Redis không phản hồi ở route nhạy cảm (đăng nhập, quên mật khẩu) |
@@ -139,12 +145,17 @@ Mọi lỗi có dạng:
 
 **Đọc công khai:** `GET /showtimes` mặc định chỉ suất `scheduled` chưa bắt đầu, sắp theo giờ bắt đầu; lọc `movie_id`, `cinema_id`, `date` (ngày giờ Việt Nam), `format`, `status`, `include_past`. Mỗi suất kèm phim, rạp/phòng, `total_seats`, `available_seats`, `price_from` (giá thấp nhất trong ghế còn trống). `GET /showtimes/{id}/seats` trả sơ đồ ghế theo hàng kèm trạng thái và giá; ghế `held` quá hạn hiển thị `available` (PRD BR2).
 
-## 8. Vé QR, check-in, hoàn/đổi vé — SP-05 (Planned, task 5.2–6.2)
+## 8. Vé QR, check-in, hoàn/đổi vé — SP-05 (Implemented, task 5.2, 5.3, 6.1–6.3)
 
 - `tickets.code` = `secrets.token_urlsafe(16)`. Nội dung QR = `CB1.<code>.<HMAC-SHA256 rút gọn>`, nên không thể đoán mã hoặc tự tạo vé giả.
 - Check-in: `UPDATE tickets SET status='used', checked_in_at=now(), checked_in_by=:staff WHERE code=:c AND status='valid'`. Câu lệnh atomic nên một vé không thể dùng lại lần hai.
 - Trước khi check-in, kiểm tra thêm: vé đúng rạp của nhân viên, và thời điểm quét nằm trong khoảng từ 30 phút trước đến 15 phút sau giờ chiếu.
-- Vé PDF gồm thông tin suất chiếu và mã QR. Worker render PDF, lưu vào thư mục private, người dùng tải qua endpoint có xác thực.
+- Khoá ký QR: `TICKET_SIGNING_KEY`, để trống thì dẫn xuất từ `JWT_SECRET_KEY` (`app/modules/bookings/tickets.py`). Chữ ký = 32 ký tự hex đầu của HMAC-SHA256.
+- Vé PDF (mỗi vé một trang: suất, phòng, ghế, giá, mã QR) và hoá đơn PDF dựng khi tải qua endpoint có xác thực (`GET /reservations/{id}/tickets.pdf`, `/invoice.pdf`), không lưu file; font DejaVu Sans (Docker) hoặc Arial (Windows) cho tiếng Việt. `GET /tickets/{id}/qr.png` trả ảnh QR.
+- Hoá đơn (`invoices`) sinh cùng lúc với vé khi đơn được xác nhận: số `HD<yyyymmdd>-<id đơn 6 chữ số>`, giá đã gồm VAT `VAT_RATE_PERCENT` (10%): `vat = floor(total × rate / (100 + rate))`.
+- Email vé (kèm PDF vé và hoá đơn) dựng trong request rồi gửi SMTP trong BackgroundTasks sau khi xác nhận (IPN, đơn 0đ, POS, đổi vé); lỗi gửi chỉ ghi log. Đơn tại quầy không gắn tài khoản thì không gửi.
+- `tickets.paid_amount` = tiền khách thực trả cho vé = giá vé × `total / subtotal` của đơn (giảm giá phân bổ đều cho vé và combo), làm tròn xuống; vé đổi = tiền vé cũ + chênh lệch đã trả. Đây là căn cứ tính tiền hoàn.
+- Điểm thành viên: cộng `floor(total / LOYALTY_VND_PER_POINT)` (1 điểm / 10.000đ) khi đơn có tài khoản được xác nhận (online hoặc gắn email tại quầy); trừ tương ứng tiền hoàn, không âm.
 - Chính sách hoàn/đổi (lưu trong cấu hình nên có thể chỉnh):
 
   | Thời điểm so với giờ chiếu | Huỷ vé | Đổi vé |
@@ -153,7 +164,11 @@ Mọi lỗi có dạng:
   | 2 – 24 giờ | Hoàn 70% | Được đổi |
   | < 2 giờ hoặc đã check-in | Không hoàn | Không đổi |
 
-  Đổi vé gồm 3 bước trong một transaction: giữ ghế ở suất mới, huỷ vé cũ, rồi thu thêm tiền chênh lệch (nếu vé mới rẻ hơn thì không hoàn phần chênh lệch).
+- **Huỷ vé** `POST /tickets/{id}/cancel` (chủ đơn/admin; xem trước bằng `GET /tickets/{id}/refund-quote`): vé `valid → refunded` (UPDATE có điều kiện), ghế `sold → available` để bán lại, ghi `refunds` (`reason = ticket_cancel`, số tiền = `paid_amount × %`). Combo không hoàn khi huỷ từng vé. Đơn không còn vé dùng được thì `confirmed → refunded`.
+- **Đổi vé** `POST /tickets/{id}/exchange {showtime_id, seat_id}`: sang suất khác của cùng phim, vé chưa từng là vé đổi (`exchanged_from_id IS NULL`). Tạo đơn mới (`exchange_ticket_id` = vé cũ) giữ ghế ở suất mới với tiền vé cũ trừ vào (`discount`). Chênh lệch = 0 (vé mới rẻ hơn hoặc bằng, không hoàn phần dư) → xác nhận ngay; > 0 → đơn `pending`, khách checkout như đơn thường. Khi đơn đổi vé được xác nhận: vé mới có `exchanged_from_id`, vé cũ `valid → cancelled`, ghế cũ trả về trống. Khách không trả chênh lệch thì đơn hết hạn và vé cũ vẫn giữ nguyên.
+- **Huỷ suất** (PRD F4.5): trong transaction huỷ suất, đơn `pending` bị huỷ (nhả ghế, trả lượt voucher); đơn `confirmed` được hoàn toàn bộ phần chưa hoàn (vé + combo, `reason = showtime_cancel`), vé `refunded`, đơn `refunded`.
+- **Bán tại quầy** `POST /pos/sales` (`pos.sell`): nhân viên chỉ bán suất ở rạp của mình (`403 WRONG_CINEMA`), dùng chung `new_reservation` (giữ ghế, combo, voucher), ghi giao dịch `cash` `succeeded` rồi xác nhận ngay trong cùng transaction; `customer_email` gắn đơn vào tài khoản để tích điểm.
+- **Check-in** `POST /checkin {qr}` (`ticket.checkin`): kiểm chữ ký QR → vé tồn tại → đúng rạp của nhân viên (admin rạp nào cũng được) → vé `valid`, suất chưa huỷ → trong `[giờ chiếu - 30 phút, giờ chiếu + 15 phút]` → UPDATE có điều kiện.
 
 ## 9. Thanh toán — SP-06 (Implemented, task 5.1)
 
@@ -162,17 +177,18 @@ Mọi lỗi có dạng:
 - **Chữ ký:** VNPay `HMAC-SHA512` trên các tham số `vnp_*` sắp theo tên (urlencode, dấu cách thành `+`), `vnp_Amount` = VND × 100, giờ GMT+7. Mock `HMAC-SHA256(PAYMENT_MOCK_SECRET, "txn_ref|transaction_id|amount|status")`. Sai chữ ký → `400 PAYMENT_SIGNATURE_INVALID` (VNPay: `RspCode 97`); sai số tiền → `400 PAYMENT_AMOUNT_MISMATCH` (VNPay: `04`).
 - **Xử lý kết quả (đúng một lần):** mọi bước đổi trạng thái là UPDATE có điều kiện `WHERE status = 'pending'`, nên IPN gửi lặp/đồng thời chỉ có tác dụng một lần (lần sau trả `duplicate`, VNPay `RspCode 02`; test 10 luồng gửi cùng IPN trên MySQL).
   - thất bại → giao dịch `failed`, đơn vẫn `pending` giữ ghế tới hết hạn, khách checkout lại được;
-  - thành công, đơn còn `pending` và chưa quá `expires_at` → giao dịch `succeeded`, đơn `confirmed`, ghế `held → sold` (UPDATE có điều kiện `held_until >= now`), mỗi ghế một vé với `code` ngẫu nhiên (`secrets.token_urlsafe(32)`, chữ ký QR ở task 5.2);
+  - thành công, đơn còn `pending` và chưa quá `expires_at` → giao dịch `succeeded`, đơn `confirmed`, ghế `held → sold` (UPDATE có điều kiện `held_until >= now`), mỗi ghế một vé (mã QR có chữ ký, mục 8), sinh hoá đơn, cộng điểm;
   - thành công nhưng đơn đã hết hạn/huỷ hoặc ghế không còn giữ đủ (PRD BR3) → rollback, giao dịch `refunded`, đơn `refunded`, nhả ghế còn giữ, trả lượt voucher. Khách trả hai lần cho một đơn: giao dịch sau `refunded`, đơn giữ `confirmed`. Gọi API hoàn tiền của cổng là việc đối soát (task 5.4); hệ thống chỉ đánh dấu.
 - **Endpoint cổng gọi:** `GET /payments/vnpay/ipn` (trả `{"RspCode","Message"}` đúng định dạng VNPay), `GET /payments/vnpay/return` (chỉ đọc trạng thái sau khi kiểm chữ ký), `POST /payments/mock/ipn`; `POST /payments/mock/{id}/simulate?result=success|failed` là "trang cổng giả" (server tự ký rồi gọi IPN).
-- Gửi email vé và tạo PDF sẽ ghi vào outbox để worker xử lý (task 5.2, 3.4).
+- Email vé và PDF: xem mục 8.
 
-## 10. Báo cáo — SP-07 (Planned, task 7.1)
+## 10. Báo cáo — SP-07 (Implemented, task 7.1, 7.3, 5.4)
 
-- Doanh thu = tổng thanh toán thành công trừ tổng tiền đã hoàn, nhóm theo phim / suất chiếu / rạp / ngày.
-- Tỉ lệ lấp đầy = số ghế đã bán / tổng số ghế của suất.
-- Kết quả cache trong Redis 5 phút, key gồm phạm vi (rạp, khoảng ngày).
-- Xuất được PDF và CSV.
+- Module `reports` chỉ đọc, được phép ghép nhiều bảng (ngoại lệ có chủ đích của "mỗi bảng một module sở hữu", ADR-009). Khoảng `[date_from, date_to]` theo ngày giờ Việt Nam (mặc định 30 ngày gần nhất, tối đa 366 ngày); nhóm theo ngày làm ở Python để SQL chạy giống nhau trên MySQL và SQLite.
+- **Doanh thu** `GET /reports/revenue?group_by=movie|showtime|cinema|day&cinema_id`: đã thu = giao dịch `succeeded` hoặc `refunded` (đã thu rồi hoàn) theo `paid_at`; đã hoàn = `refunds.amount` theo `created_at`; doanh thu = đã thu − đã hoàn (PRD F8.1). Kèm số đơn và số vé còn hiệu lực. Xuất `.csv` (UTF-8 có BOM cho Excel) và `.pdf`.
+- **Lấp đầy** `GET /reports/occupancy` (+ `.csv`): theo ngày chiếu, ghế `sold` / tổng ghế của suất (PRD F8.2).
+- **Đối soát** `GET /reports/reconciliation`: giao dịch theo cổng × trạng thái, khoản hoàn theo lý do, tổng cần hoàn qua cổng (khoản hoàn mà giao dịch gốc không phải tiền mặt), và các lệch: tiền về mà đơn không `confirmed`/`refunded`, đơn `confirmed` có tiền phải thu mà không có giao dịch thành công, giao dịch `pending` quá 30 phút.
+- Chưa cache: với dữ liệu demo truy vấn trực tiếp đủ nhanh; cache Redis 5 phút là việc khi tải tăng.
 
 ## 11. Danh mục endpoint
 
@@ -192,14 +208,14 @@ Mọi lỗi có dạng:
 | | `POST /showtimes`, `PATCH /showtimes/{id}`, `POST /showtimes/{id}/cancel`, `GET/POST /price-rules`, `GET /price-rules/quote`, `PATCH/DELETE /price-rules/{id}`, `POST /holidays`, `DELETE /holidays/{day}` | `showtime.manage` | Implemented (3.1–3.3) |
 | Booking | `POST /reservations` (giữ ghế + combo + voucher), `GET /reservations` (của tôi), `GET /reservations/{id}`, `POST /reservations/{id}/cancel` | đã đăng nhập | Implemented (4.1–4.3) |
 | | `POST /reservations/{id}/checkout` (header `Idempotency-Key`), `GET /reservations/{id}/payments`, `GET /payments/{id}` | chủ đơn (xem: cả admin, nhân viên đúng rạp) | Implemented (5.1) |
-| | `POST /tickets/{id}/exchange` | khách / nhân viên | Planned (5.3) |
+| Tickets | `GET /reservations/{id}/tickets.pdf`, `GET /reservations/{id}/invoice`, `/invoice.pdf`, `GET /tickets/{id}/qr.png`, `GET /tickets/{id}/refund-quote`, `POST /tickets/{id}/cancel`, `POST /tickets/{id}/exchange` | chủ đơn (xem: cả admin, nhân viên đúng rạp) | Implemented (5.2, 5.3) |
 | Combo | `GET /combos` | public | Implemented (4.3) |
 | | `GET /combos/all`, `POST /combos`, `PATCH /combos/{id}` | `catalog.manage` | Implemented (4.3) |
 | Voucher | `POST /vouchers/check` (xem trước mức giảm) | đã đăng nhập | Implemented (4.3) |
 | | `GET/POST /vouchers`, `PATCH /vouchers/{id}` | `promotion.manage` | Implemented (4.3) |
 | Payment | `GET /payments/vnpay/ipn`, `GET /payments/vnpay/return`, `POST /payments/mock/ipn`, `POST /payments/mock/{id}/simulate` | cổng thanh toán (chữ ký) | Implemented (5.1) |
-| Staff | `POST /pos/sales`, `POST /checkin` | `pos.sell`, `ticket.checkin` | Planned (6.1–6.2) |
-| Reports | `GET /reports/revenue?group_by=movie\|showtime\|cinema`, `/reports/occupancy`, `.pdf/.csv` | `report.read` | Planned (7.1) |
+| Staff | `POST /pos/sales`, `POST /checkin` | `pos.sell`, `ticket.checkin` | Implemented (6.1–6.2) |
+| Reports | `GET /reports/revenue?group_by=movie\|showtime\|cinema\|day`, `/reports/revenue.csv`, `/reports/revenue.pdf`, `/reports/occupancy`, `/reports/occupancy.csv`, `/reports/reconciliation` | `report.read` | Implemented (7.1, 7.3, 5.4) |
 | Realtime | `WS /api/v1/ws/showtimes/{id}` | public | Implemented (4.1) |
 | Hệ thống | `GET /health` (liveness), `GET /ready` (DB + Redis) | public | Implemented |
 
@@ -213,6 +229,6 @@ Mọi lỗi có dạng:
   | Mức | Nội dung | Chạy |
   |---|---|---|
   | Unit | micro ORM, JWT/bcrypt, bảng quyền, middleware (request id, envelope lỗi, rate limit với Redis giả) | `pytest tests/unit` |
-  | Integration | API qua `TestClient` với DB thật: auth, tài khoản, khoá lạc quan, audit, rạp, phòng, sơ đồ ghế, phim, thể loại, suất chiếu (trùng lịch, giá chốt), bảng giá, ngày lễ, giữ ghế, combo, voucher, WebSocket, thanh toán mock/VNPay (IPN, hoàn tiền tự động); test đồng thời 50 luồng giữ ghế và 10 luồng gửi lặp IPN (chỉ MySQL) | `pytest` (SQLite) và `TEST_DATABASE_URL=... pytest` (MySQL) |
+  | Integration | API qua `TestClient` với DB thật: auth, tài khoản, khoá lạc quan, audit, rạp, phòng, sơ đồ ghế, phim, thể loại, suất chiếu (trùng lịch, giá chốt), bảng giá, ngày lễ, giữ ghế, combo, voucher, WebSocket, thanh toán mock/VNPay (IPN, hoàn tiền tự động), vé QR/PDF/hoá đơn/email, check-in, hoàn/đổi vé, huỷ suất, POS, điểm, báo cáo/đối soát; test đồng thời 50 luồng giữ ghế và 10 luồng gửi lặp IPN (chỉ MySQL) | `pytest` (SQLite) và `TEST_DATABASE_URL=... pytest` (MySQL) |
   | API end-to-end | Postman collection qua Nginx | `make api-test` |
   | Tải | k6: 200 VU giữ ghế cùng suất | task 8.2 |

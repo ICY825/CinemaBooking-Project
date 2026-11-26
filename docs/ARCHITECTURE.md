@@ -91,7 +91,7 @@ flowchart LR
         direction TB
         nginx["Nginx<br/><i>[Implemented]</i><br/>phục vụ SPA, chuyển tiếp /api, sinh X-Request-ID"]
         web["AngularJS SPA<br/><i>[Implemented — tuần 1]</i><br/>layout 3 vai trò, tài khoản, hồ sơ"]
-        api["FastAPI API<br/><i>[Implemented — auth, users, audit, cinemas, movies, showtimes, bookings, combo, voucher, WS ghế, payments]</i><br/>xác thực, phân quyền, nghiệp vụ, transaction"]
+        api["FastAPI API<br/><i>[Implemented — toàn bộ nghiệp vụ backend: danh mục, suất, đặt vé, thanh toán, vé, POS, check-in, báo cáo]</i><br/>xác thực, phân quyền, nghiệp vụ, transaction"]
         worker["Celery worker + beat<br/><i>[Proposed — task 3.4; tạm thời job nhả ghế chạy trong API]</i><br/>nhả ghế hết hạn, email, PDF"]
         db[("MySQL 8<br/><i>[Implemented]</i><br/>16 bảng, Alembic")]
         redis[("Redis 7<br/><i>[Implemented — rate limit]</i><br/>rate limit; sau: pub/sub ghế, cache, broker")]
@@ -345,6 +345,7 @@ sequenceDiagram
 | ADR-006 | **Envelope lỗi thống nhất + X-Request-ID** cho mọi response lỗi, kể cả 429 từ middleware | Accepted 28/09/2026 |
 | ADR-007 | **AngularJS 1.8 không có bước build**, Nginx phục vụ tĩnh: tận dụng prototype sơ đồ ghế có sẵn, không cần Node trong môi trường chạy | Accepted 25/09/2026 |
 | ADR-008 | **MySQL 8 (InnoDB, utf8mb4) là nơi quyết định**, thay PostgreSQL theo yêu cầu. Alembic quản lý schema, enum vẫn lưu VARCHAR. Hệ quả cho SQL tay: không `RETURNING` (dùng `sql.insert` lấy `lastrowid`), không `= ANY(:ids)` (dùng `sql.in_params`), LIKE `ESCAPE '!'`, cột trùng từ khoá bọc backtick, phiên ép `time_zone='+00:00'`; `rowcount` của MySQL là số dòng thực sự đổi nên UPDATE có điều kiện luôn đổi ít nhất một cột. SQLite vẫn dùng cho test nhanh; CI chạy cùng bộ test trên MySQL 8.4 | Accepted 25/11/2026 |
+| ADR-009 | **Module `reports` chỉ đọc, được ghép nhiều bảng**: ngoại lệ của "mỗi bảng một module sở hữu" (ADR-001) vì báo cáo cần tổng hợp giao dịch, khoản hoàn, đơn, suất, phim, rạp; gọi lần lượt từng service sẽ chậm và rối. Ràng buộc: chỉ SELECT, không bao giờ ghi; đổi schema các bảng liên quan phải sửa cả `reports/repository.py` | Accepted 27/11/2026 |
 
 ## 10. Rủi ro và nợ kỹ thuật
 

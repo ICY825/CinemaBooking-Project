@@ -209,7 +209,7 @@ Vượt ngưỡng thì trả `429` kèm header `Retry-After`.
 | 8 | 09–11/11 | 8.1–8.3 | Rà soát bảo mật, load test k6, E2E |
 | 9 | 12–20/11 | 9.1–9.3 | CI/CD, deploy demo, tài liệu + Postman, video demo → **M3** |
 
-**Trạng thái hiện tại (25/11):** tuần 1 đã xong (1.1–1.5); task 2.1, 2.2, 2.4, 3.1–3.3, 4.1–4.4, 5.1 xong phần backend (xem mục 10); đạt mốc M1 phía backend. Từ 25/11 chỉ làm backend, kiểm thử API bằng pytest + Postman (không làm thêm frontend). Xem `README.md` để chạy, `docs/` cho tài liệu.
+**Trạng thái hiện tại (25/11):** tuần 1 đã xong (1.1–1.5); task 2.1, 2.2, 2.4, 3.1–3.3, 4.1–4.4, 5.1–5.4, 6.1–6.4, 7.1–7.3 xong phần backend (xem mục 10); đạt mốc M1, M2 phía backend. Từ 25/11 chỉ làm backend, kiểm thử API bằng pytest + Postman (không làm thêm frontend). Xem `README.md` để chạy, `docs/` cho tài liệu.
 
 ---
 
@@ -316,3 +316,19 @@ Phạm vi từ ngày này: **chỉ backend**, kiểm thử API bằng pytest và
 **Kiểm chứng:** pytest 99 pass + 3 skip trên SQLite, 102/102 trên MySQL 8.0.45 (thêm test 10 luồng gửi cùng IPN → đúng 1 lần xác nhận; chạy lặp 3 lần), coverage 94%; Postman 150 request / 416 assertion pass bằng Newman (IPN mock ký bằng CryptoJS trong Postman), chạy lặp 2 lần.
 
 **Còn treo:** VNPay sandbox mới kiểm bằng chữ ký tự sinh trong test, cần `VNPAY_TMN_CODE`/`VNPAY_HASH_SECRET` thật để thử với cổng; vé QR có chữ ký + PDF + hoá đơn + email (5.2); hoàn/đổi vé (5.3); đối soát (5.4).
+
+### Task 5.2–5.4, 6.1–6.4, 7.1–7.3 (backend) — 27/11/2026 → M2
+
+**5.2 — vé, hoá đơn, email:** QR `CB1.<code>.<HMAC>` (`bookings/tickets.py`), PDF vé và hoá đơn bằng fpdf2 + qrcode (font DejaVu/Arial cho tiếng Việt, Docker cài `fonts-dejavu-core`), module `invoices` sinh hoá đơn khi xác nhận (giá đã gồm VAT 10%), email vé kèm 2 PDF gửi trong BackgroundTasks.
+
+**5.3 — hoàn/đổi vé:** `refund_service.py`: huỷ vé theo chính sách (≥24h 100%, 2–24h 70%, <2h không hoàn) dựa trên `tickets.paid_amount`; đổi vé cùng phim tối đa 1 lần (đơn bù chênh lệch, trả xong mới huỷ vé cũ); huỷ suất hoàn toàn bộ (F4.5). Bảng `refunds` ghi từng khoản (migration `0005`).
+
+**5.4 — đối soát:** `GET /reports/reconciliation` (giao dịch theo cổng/trạng thái, khoản hoàn, tổng cần hoàn qua cổng, các lệch cần xử lý tay).
+
+**6.1 — POS:** `POST /pos/sales` bán tại rạp của nhân viên, tiền mặt, xác nhận ngay, gắn email khách. **6.2 — check-in:** `POST /checkin` (đúng rạp, 30 phút trước–15 phút sau giờ chiếu, mỗi vé một lần). **6.3 — điểm thành viên:** 1 điểm/10.000đ, trừ khi hoàn. **6.4 — xem audit:** đã có từ tuần 1 (`GET /audit-logs`).
+
+**7.1, 7.3 — báo cáo:** module `reports` chỉ đọc (ADR-009): doanh thu theo phim/suất/rạp/ngày = đã thu − đã hoàn, tỉ lệ lấp đầy, xuất CSV (BOM cho Excel) và PDF. **7.2 — khuyến mãi:** voucher đã làm ở 4.3.
+
+**Kiểm chứng:** 118/118 pytest trên MySQL 8.0.45; ruff, mypy sạch; Postman 197 request (200 lần gọi) / 542 assertion pass bằng Newman, chạy lặp 2 lần; báo cáo HTML `postman/reports/bao-cao-api.html` (`scripts/newman_report.py`).
+
+**Còn lại (không bắt buộc cho backend):** Celery thay job nền (3.4), cache Redis cho báo cáo, load test k6 (8.2), deploy demo (9.2), video (9.3).

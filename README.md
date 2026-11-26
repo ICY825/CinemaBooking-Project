@@ -44,7 +44,7 @@ uvicorn app.main:app --reload   # http://localhost:8000/docs
 
 ## Test API bằng Postman
 
-Import `postman/CinemaBooking.postman_collection.json` (biến `baseUrl` mặc định `http://localhost:8000`), rồi bấm **Run** cả collection. Thư mục `9. Kết thúc phiên` đổi mật khẩu rồi đăng xuất, nên luôn để chạy cuối. Chạy bằng dòng lệnh:
+Import `postman/CinemaBooking.postman_collection.json` (biến `baseUrl` mặc định `http://localhost:8000`), rồi bấm **Run** cả collection. Thư mục `11. Kết thúc phiên` đổi mật khẩu rồi đăng xuất, nên luôn để chạy cuối. Chạy bằng dòng lệnh:
 
 ```bash
 npx -y newman@6 run postman/CinemaBooking.postman_collection.json --env-var baseUrl=http://localhost:8000
@@ -143,3 +143,6 @@ Sơ đồ viết bằng Mermaid: xem được trên GitHub/GitLab, hoặc trong 
 | 3.1–3.3 | API suất chiếu (chặn trùng phòng + thời gian dọn), bảng giá, ngày lễ, giá chốt từng ghế | Xong (backend), 70 test, Postman 88 request |
 | 4.1–4.4 | Giữ ghế 10 phút chống đặt trùng, combo, voucher, WebSocket trạng thái ghế, test 50 luồng trên MySQL | Xong (backend) → **M1**, 86 test, Postman 122 request |
 | 5.1 | Thanh toán: cổng mock + VNPay sandbox, IPN có chữ ký và idempotent, xác nhận đơn + sinh vé, hoàn tiền tự động khi ghế hết hạn | Xong (backend), 102 test, Postman 150 request |
+| 5.2–5.4 | Vé QR ký HMAC, PDF vé, hoá đơn, email; huỷ/hoàn theo chính sách, đổi vé, hoàn khi huỷ suất; đối soát | Xong (backend) |
+| 6.1–6.4 | Bán tại quầy (tiền mặt), check-in QR, điểm thành viên, tra cứu audit | Xong (backend) |
+| 7.1–7.3 | Báo cáo doanh thu (phim/suất/rạp/ngày), lấp đầy, xuất CSV/PDF; voucher | Xong (backend) → **M2**, 118 test, Postman 197 request |

@@ -1,6 +1,6 @@
 # ERD — Cinema Booking
 
-Sơ đồ khớp với model trong `src/backend/app/modules/*/models.py` và migration trong `src/backend/migrations/versions/` (0001 schema ban đầu, 0002 thêm `audit_logs.request_id`, 0003 thêm `row_version` cho `movies`, `cinemas`, `auditoriums`, 0004 thêm `combos`, `vouchers`, `reservation_combos`, `reservations.voucher_id`). CI chạy `alembic check` để bảo đảm model và migration không lệch nhau.
+Sơ đồ khớp với model trong `src/backend/app/modules/*/models.py` và migration trong `src/backend/migrations/versions/` (0001 schema ban đầu, 0002 thêm `audit_logs.request_id`, 0003 thêm `row_version` cho `movies`, `cinemas`, `auditoriums`, 0004 thêm `combos`, `vouchers`, `reservation_combos`, `reservations.voucher_id`, 0005 thêm `refunds`, `tickets.paid_amount`, `tickets.exchanged_from_id`, `reservations.exchange_ticket_id`). CI chạy `alembic check` để bảo đảm model và migration không lệch nhau.
 Các cột `created_at`, `updated_at` có ở hầu hết bảng nên được lược bớt khỏi sơ đồ.
 
 ```mermaid
@@ -24,6 +24,8 @@ erDiagram
   reservations ||--o{ reservation_combos : "kèm"
   combos ||--o{ reservation_combos : ""
   vouchers |o--o{ reservations : "áp dụng"
+  reservations ||--o{ refunds : "hoàn"
+  tickets |o--o| tickets : "đổi từ"
 
   users {
     int id PK
@@ -157,18 +159,29 @@ erDiagram
     int showtime_seat_id FK
     string code UK "nội dung QR"
     decimal price
+    decimal paid_amount "tiền khách thực trả"
     string status "valid|used|cancelled|refunded"
     datetime checked_in_at
     int checked_in_by_id FK
+    int exchanged_from_id FK "vé gốc khi đổi"
   }
   invoices {
     int id PK
     int reservation_id FK "UK"
     string number UK
     decimal subtotal
-    decimal vat
+    decimal discount
+    decimal vat "đã gồm trong total"
     decimal total
-    string pdf_path
+  }
+  refunds {
+    int id PK
+    int reservation_id FK
+    int ticket_id FK
+    int payment_id FK
+    decimal amount
+    string reason "ticket_cancel|showtime_cancel|reservation_not_held"
+    int created_by_id FK
   }
   payments {
     int id PK
@@ -220,5 +233,5 @@ Mỗi bảng có đúng một module được viết SQL lên nó (ARCHITECTURE 
 | `bookings` | `reservations`, `reservation_combos`, `tickets` |
 | `concessions` | `combos` |
 | `promotions` | `vouchers` |
-| `payments` | `payments` |
+| `payments` | `payments`, `refunds` |
 | `invoices` | `invoices` |
