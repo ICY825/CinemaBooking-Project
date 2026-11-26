@@ -18,6 +18,7 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[str]] = {
             PermissionCode.AUDIT_READ,
             PermissionCode.CATALOG_MANAGE,
             PermissionCode.SHOWTIME_MANAGE,
+            PermissionCode.PROMOTION_MANAGE,
             PermissionCode.POS_SELL,
             PermissionCode.TICKET_CHECKIN,
             PermissionCode.REPORT_READ,

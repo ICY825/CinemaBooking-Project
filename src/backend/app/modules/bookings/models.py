@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.common.enums import ReservationStatus, SalesChannel, TicketStatus, db_enum
@@ -37,9 +37,25 @@ class Reservation(Base, TimestampMixin, RowVersionMixin):
     subtotal: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"))
     discount: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"))
     total: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"))
+    voucher_id: Mapped[int | None] = mapped_column(ForeignKey("vouchers.id"))
 
     tickets: Mapped[list[Ticket]] = relationship(back_populates="reservation")
     payments: Mapped[list[Payment]] = relationship(back_populates="reservation")
+
+
+class ReservationCombo(Base):
+    """Combo kèm đơn, giá chốt lúc đặt (`unit_price`)."""
+
+    __tablename__ = "reservation_combos"
+    __table_args__ = (UniqueConstraint("reservation_id", "combo_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    reservation_id: Mapped[int] = mapped_column(
+        ForeignKey("reservations.id", ondelete="CASCADE"), index=True
+    )
+    combo_id: Mapped[int] = mapped_column(ForeignKey("combos.id"))
+    quantity: Mapped[int] = mapped_column(Integer)
+    unit_price: Mapped[Decimal] = mapped_column(Money)
 
 
 class Ticket(Base, TimestampMixin):

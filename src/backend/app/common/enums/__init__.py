@@ -74,6 +74,11 @@ class ReservationStatus(enum.StrEnum):
     REFUNDED = "refunded"
 
 
+class DiscountType(enum.StrEnum):
+    PERCENT = "percent"
+    AMOUNT = "amount"
+
+
 class SalesChannel(enum.StrEnum):
     ONLINE = "online"
     COUNTER = "counter"

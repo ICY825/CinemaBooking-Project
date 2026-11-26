@@ -22,6 +22,7 @@ class PermissionCode:
     # Từ tuần 2 trở đi (PLAN mục 7):
     CATALOG_MANAGE = "catalog.manage"  # phim, rạp, phòng, sơ đồ ghế
     SHOWTIME_MANAGE = "showtime.manage"  # suất chiếu, bảng giá
+    PROMOTION_MANAGE = "promotion.manage"  # mã giảm giá
     POS_SELL = "pos.sell"  # bán vé tại quầy
     TICKET_CHECKIN = "ticket.checkin"
     REPORT_READ = "report.read"
