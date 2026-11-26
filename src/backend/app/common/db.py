@@ -76,6 +76,7 @@ def _to_time(value: Any) -> Any:
 # Ép theo kiểu khai báo của dataclass để repository không phụ thuộc driver.
 _CONVERTERS: dict[Any, Callable[[Any], Any]] = {
     bool: lambda v: bool(v) if isinstance(v, int) else v,
+    int: int,  # SUM()/COUNT() của MySQL có thể trả Decimal
     datetime: _to_datetime,
     date: lambda v: date.fromisoformat(v) if isinstance(v, str) else v,
     time: _to_time,
@@ -110,16 +111,29 @@ def _to_row(row_type: type[T], mapping: RowMapping) -> T:
     return row_type(**values)
 
 
+# Cùng định dạng SQLAlchemy dùng khi ORM ghi vào SQLite (luôn có phần micro giây), để so sánh
+# chuỗi trên SQLite đúng cả khi hai mốc bằng nhau; MySQL tự ép chuỗi này về DATETIME/TIME.
+_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
+_TIME_FORMAT = "%H:%M:%S.%f"
+
+
 def _bind_value(value: Any) -> Any:
     """Chuẩn hoá giá trị tham số để hai driver nhận giống nhau.
 
-    - datetime có múi giờ -> UTC không kèm múi giờ: DB lưu UTC dạng naive (PyMySQL bỏ qua
-      tzinfo, sqlite3 lại ghi thêm `+00:00` làm so sánh chuỗi lệch).
+    - datetime -> chuỗi UTC không kèm múi giờ (`_DATETIME_FORMAT`): DB lưu UTC dạng naive.
+      Datetime không có múi giờ được coi là đã ở UTC.
+    - date -> `YYYY-MM-DD`, time -> `HH:MM:SS.ffffff` (sqlite3 không bind được `time`).
     - Decimal -> chuỗi: sqlite3 không bind được Decimal; MySQL tự ép chuỗi số về DECIMAL.
     - Enum -> `.value`.
     """
-    if isinstance(value, datetime) and value.tzinfo is not None:
-        return value.astimezone(UTC).replace(tzinfo=None)
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(UTC).replace(tzinfo=None)
+        return value.strftime(_DATETIME_FORMAT)
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, time):
+        return value.strftime(_TIME_FORMAT)
     if isinstance(value, Decimal):
         return str(value)
     if isinstance(value, enum.Enum):
