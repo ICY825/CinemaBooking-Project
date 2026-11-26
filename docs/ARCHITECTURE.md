@@ -91,7 +91,7 @@ flowchart LR
         direction TB
         nginx["Nginx<br/><i>[Implemented]</i><br/>phục vụ SPA, chuyển tiếp /api, sinh X-Request-ID"]
         web["AngularJS SPA<br/><i>[Implemented — tuần 1]</i><br/>layout 3 vai trò, tài khoản, hồ sơ"]
-        api["FastAPI API<br/><i>[Implemented — auth, users, audit, cinemas, movies]</i><br/>xác thực, phân quyền, nghiệp vụ, transaction"]
+        api["FastAPI API<br/><i>[Implemented — auth, users, audit, cinemas, movies, showtimes]</i><br/>xác thực, phân quyền, nghiệp vụ, transaction"]
         worker["Celery worker + beat<br/><i>[Proposed — task 3.4]</i><br/>nhả ghế hết hạn, email, PDF"]
         db[("MySQL 8<br/><i>[Implemented]</i><br/>16 bảng, Alembic")]
         redis[("Redis 7<br/><i>[Implemented — rate limit]</i><br/>rate limit; sau: pub/sub ghế, cache, broker")]

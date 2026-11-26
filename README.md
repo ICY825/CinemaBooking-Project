@@ -38,13 +38,13 @@ python -m venv .venv
 pip install -r requirements-dev.txt
 cp .env.example .env            # đổi JWT_SECRET_KEY; RATE_LIMIT_ENABLED=false vì không có Redis
 alembic upgrade head
-python scripts/seed.py
+python scripts/seed.py          # thêm --large cho bộ dữ liệu lớn (task 2.4)
 uvicorn app.main:app --reload   # http://localhost:8000/docs
 ```
 
 ## Test API bằng Postman
 
-Import `postman/CinemaBooking.postman_collection.json` (biến `baseUrl` mặc định `http://localhost:8000`), rồi bấm **Run** cả collection. Thư mục `6. Kết thúc phiên` đổi mật khẩu rồi đăng xuất, nên luôn để chạy cuối. Chạy bằng dòng lệnh:
+Import `postman/CinemaBooking.postman_collection.json` (biến `baseUrl` mặc định `http://localhost:8000`), rồi bấm **Run** cả collection. Thư mục `7. Kết thúc phiên` đổi mật khẩu rồi đăng xuất, nên luôn để chạy cuối. Chạy bằng dòng lệnh:
 
 ```bash
 npx -y newman@6 run postman/CinemaBooking.postman_collection.json --env-var baseUrl=http://localhost:8000
@@ -127,3 +127,5 @@ Sơ đồ viết bằng Mermaid: xem được trên GitHub/GitLab, hoặc trong 
 | — | Đổi CSDL sang MySQL 8 (ADR-008) | Xong, test trên SQLite và MySQL |
 | 2.1 | API phim + thể loại: lọc, tìm kiếm, phân trang, CRUD admin | Xong (backend), 55 test, Postman |
 | 2.2 | API rạp, phòng chiếu, template sơ đồ ghế | Xong (backend), 55 test, Postman |
+| 2.4 | Seed dữ liệu lớn: `python scripts/seed.py --large` (> 6.000 bản ghi + ~36.000 ghế theo suất) | Xong |
+| 3.1–3.3 | API suất chiếu (chặn trùng phòng + thời gian dọn), bảng giá, ngày lễ, giá chốt từng ghế | Xong (backend), 70 test, Postman 88 request |

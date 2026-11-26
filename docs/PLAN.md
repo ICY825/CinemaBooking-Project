@@ -209,7 +209,7 @@ Vượt ngưỡng thì trả `429` kèm header `Retry-After`.
 | 8 | 09–11/11 | 8.1–8.3 | Rà soát bảo mật, load test k6, E2E |
 | 9 | 12–20/11 | 9.1–9.3 | CI/CD, deploy demo, tài liệu + Postman, video demo → **M3** |
 
-**Trạng thái hiện tại (25/11):** tuần 1 đã xong (1.1–1.5); task 2.1, 2.2 xong phần backend (xem mục 10). Từ 25/11 chỉ làm backend, kiểm thử API bằng pytest + Postman (không làm thêm frontend). Xem `README.md` để chạy, `docs/` cho tài liệu.
+**Trạng thái hiện tại (25/11):** tuần 1 đã xong (1.1–1.5); task 2.1, 2.2, 2.4, 3.1–3.3 xong phần backend (xem mục 10). Từ 25/11 chỉ làm backend, kiểm thử API bằng pytest + Postman (không làm thêm frontend). Xem `README.md` để chạy, `docs/` cho tài liệu.
 
 ---
 
@@ -276,3 +276,19 @@ Phạm vi từ ngày này: **chỉ backend**, kiểm thử API bằng pytest và
 **Kiểm chứng:** 55/55 test pass trên SQLite và trên MySQL 8.0.45 thật; ruff, mypy sạch; Postman collection 57 request / 144 assertion pass bằng Newman với API chạy trên MySQL (chạy lặp lại 2 lần vẫn pass).
 
 **Còn treo:** seed ≥ 2.000 bản ghi (task 2.4); chưa chạy thử compose với MySQL bằng Docker (Docker Desktop chưa bật trên máy dev; `docker compose config` hợp lệ); xoá rạp chưa kiểm tra nhân viên đang được gán vào rạp đó.
+
+### Task 2.4, 3.1–3.3 (backend) — 26/11/2026
+
+**Task 3.1 — suất chiếu:** `POST/PATCH /showtimes`, `POST /showtimes/{id}/cancel`, `GET /showtimes` (lọc phim, rạp, ngày giờ Việt Nam, định dạng, trạng thái), `GET /showtimes/{id}`, `GET /showtimes/{id}/seats`. Chặn trùng phòng theo `[starts_at, ends_at + cleaning_minutes)` với mã lỗi mới `409 SHOWTIME_CONFLICT`; khoá dòng phòng chiếu khi xếp suất. Kiểm suất nằm trong khoảng chiếu của phim, ở tương lai, phòng có ghế. Sửa suất chỉ khi chưa có ghế bán/giữ, sinh lại tồn kho và tính giá lại.
+
+**Task 3.2 — bảng giá:** `app/modules/showtimes/pricing.py` (thuần logic): nhóm ghế + nhóm thời gian, mỗi nhóm lấy quy tắc khớp có `priority` cao nhất, làm tròn 1.000đ, khung giờ qua nửa đêm, ngày lễ thắng cuối tuần theo priority. CRUD `/price-rules`, `GET /price-rules/quote` (xem trước giá kèm quy tắc đã áp dụng), CRUD `/holidays`. Giá chốt vào `showtime_seats.price`.
+
+**Task 3.3 — tồn kho ghế theo suất:** mỗi suất có một dòng `showtime_seats` cho mỗi ghế đang dùng; danh sách suất trả `available_seats`, `price_from`; ghế giữ quá hạn coi như trống (BR2).
+
+**Task 2.4 — seed:** `python scripts/seed.py --large` thêm 8 rạp ở 3 thành phố, ~40 phòng (~4.600 ghế), 60 phim, 500 khách, 16 nhân viên, 7 quy tắc giá, 10 ngày lễ và ~310 suất chiếu 2 ngày tới (~36.000 dòng tồn kho ghế): hơn 6.000 bản ghi nghiệp vụ. Mỗi phần dùng bộ sinh số ngẫu nhiên riêng với seed cố định nên chạy lại không sinh thêm bản ghi. Seed thường cũng có bảng giá, ngày lễ và vài suất ngày mai. Suất seed đi qua `showtimes_service.create_showtime`.
+
+**Micro ORM:** tham số datetime/date/time được chuẩn hoá thành chuỗi cùng định dạng SQLAlchemy ghi vào SQLite (luôn có micro giây) để so sánh mốc bằng nhau đúng trên SQLite; thêm converter `int` (SUM của MySQL trả Decimal).
+
+**Kiểm chứng:** 70/70 test (thêm 6 unit test định giá, 9 integration test suất chiếu) pass trên SQLite và MySQL 8.0.45; ruff, mypy sạch; Postman 88 request / 239 assertion pass bằng Newman với API chạy trên MySQL, chạy lặp lại 2 lần.
+
+**Còn treo:** hoàn tiền tự động khi huỷ suất đã bán vé (PRD F4.5) chờ task 5.3; Celery job nhả ghế hết hạn (task 3.4); thử nghiệm PDF/QR (3.5).

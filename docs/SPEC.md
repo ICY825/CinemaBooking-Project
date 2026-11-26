@@ -59,6 +59,7 @@ Mọi lỗi có dạng:
 | 409 | `VERSION_CONFLICT` | `row_version` đã cũ |
 | 409 | `DUPLICATE_RESOURCE` | trùng khoá duy nhất; `details.field` cho biết trường (ví dụ `email`) |
 | 409 | `INVALID_STATE` | thao tác không hợp lệ với trạng thái hiện tại |
+| 409 | `SHOWTIME_CONFLICT` | suất chiếu trùng phòng (tính cả thời gian dọn phòng); `details.conflicting_showtime_ids` |
 | 409 | `SEAT_TAKEN` | *(Planned)* có ghế đã bị giữ/bán; `details.seat_ids` |
 | 422 | `VALIDATION_ERROR` | body/query sai; `details` là danh sách `{location, message, type, context?}`, không bao giờ chứa giá trị đã gửi |
 | 422 | `CINEMA_REQUIRED` | tạo/sửa nhân viên không có rạp |
@@ -106,14 +107,25 @@ Mọi lỗi có dạng:
 - Tối đa 8 ghế mỗi đơn (PRD F5.2). Không bán cho suất đã bắt đầu hoặc đã huỷ (PRD BR4).
 - Test 4.4: 50 luồng cùng giữ một ghế thì đúng 1 luồng thành công, 49 luồng nhận 409. Chạy trên MySQL thật, không chạy trên SQLite.
 
-## 7. Định giá — SP-04 (Planned, task 3.2)
+## 7. Suất chiếu và định giá — SP-04 (Implemented, task 3.1–3.3)
 
-`giá = base_price(suất, theo định dạng) + phụ thu loại ghế + phụ thu khung giờ/ngày (cuối tuần, ngày lễ)`
+`giá = làm_tròn_1000( base_price + phụ thu ghế + phụ thu thời gian )`, cài đặt ở `app/modules/showtimes/pricing.py` (thuần logic, có unit test).
 
-- Luôn tính bằng `Decimal` và làm tròn đến 1.000đ.
-- Giá được chốt vào `showtime_seats.price` lúc tạo suất, nên sửa bảng giá sau đó không ảnh hưởng tới vé đã bán.
-- Khi có nhiều quy tắc cùng khớp thì áp dụng theo `priority`.
-- Suất chiếu không được trùng phòng: khoảng `[starts_at, ends_at + cleaning_minutes)` không giao nhau (PRD F4.2), trùng thì `409`.
+- `base_price` đặt theo từng suất (thường theo định dạng: seed dùng 2D 75k, 3D 95k, IMAX 130k).
+- **Phụ thu ghế** = quy tắc có `seat_type`; **phụ thu thời gian** = quy tắc không có `seat_type` (cuối tuần, ngày lễ, khung giờ, định dạng). Mỗi nhóm chỉ áp dụng **một** quy tắc khớp có `priority` cao nhất (bằng nhau thì id nhỏ hơn thắng); hai nhóm cộng với nhau. Muốn cộng dồn hai điều kiện thời gian (ví dụ "tối cuối tuần") thì tạo một quy tắc gộp với `priority` cao hơn.
+- Tiêu chí để trống khớp mọi giá trị. `day_type` của suất: `holiday` nếu ngày (giờ Việt Nam) nằm trong bảng `holidays`, `weekend` nếu thứ Bảy/Chủ nhật, còn lại `weekday`. Khung giờ `[time_from, time_to)` theo giờ Việt Nam; `time_from > time_to` là khung qua nửa đêm.
+- Phụ thu có thể âm (giảm giá suất sáng); giá cuối không âm. Tính bằng `Decimal`, làm tròn nửa lên đến 1.000đ.
+- Giá được chốt vào `showtime_seats.price` lúc tạo (hoặc sửa) suất, nên sửa bảng giá sau đó không ảnh hưởng suất đã có (PRD F4.4). `GET /price-rules/quote` xem trước giá một ghế kèm quy tắc đã áp dụng.
+
+**Xếp suất** (`POST /showtimes`), một transaction:
+1. Phim chưa xoá; phòng và rạp chưa xoá; `starts_at` có múi giờ, ở tương lai, nằm trong `[release_date, end_date]` của phim (nếu có) — sai thì `422`.
+2. `ends_at = starts_at + thời lượng phim`. Khoá dòng phòng chiếu (`UPDATE auditoriums SET cleaning_minutes = cleaning_minutes`, chạy được cả trên SQLite) để hai admin không cùng xếp vào một khoảng.
+3. Trùng phòng: mỗi suất `scheduled` chiếm `[starts_at, ends_at + cleaning_minutes)`; giao nhau thì `409 SHOWTIME_CONFLICT` với `details.conflicting_showtime_ids`. Sát ranh giới (bắt đầu đúng lúc dọn xong) là hợp lệ.
+4. Phòng phải có ghế đang dùng (không thì `409 INVALID_STATE`); sinh một dòng `showtime_seats` (`available`, giá chốt) cho mỗi ghế đang dùng.
+
+**Sửa suất** (`PATCH`, có `row_version`): chỉ khi chưa huỷ, chưa bắt đầu và chưa có ghế `sold` hoặc `held` còn hạn; kiểm lại như khi tạo (bỏ qua chính nó) rồi sinh lại tồn kho ghế với giá mới. **Huỷ suất** (`POST /showtimes/{id}/cancel`, có `row_version`): chỉ khi chưa kết thúc; phòng được giải phóng ngay. Hoàn tiền vé đã bán của suất bị huỷ (PRD F4.5) làm cùng luồng hoàn vé ở task 5.3.
+
+**Đọc công khai:** `GET /showtimes` mặc định chỉ suất `scheduled` chưa bắt đầu, sắp theo giờ bắt đầu; lọc `movie_id`, `cinema_id`, `date` (ngày giờ Việt Nam), `format`, `status`, `include_past`. Mỗi suất kèm phim, rạp/phòng, `total_seats`, `available_seats`, `price_from` (giá thấp nhất trong ghế còn trống). `GET /showtimes/{id}/seats` trả sơ đồ ghế theo hàng kèm trạng thái và giá; ghế `held` quá hạn hiển thị `available` (PRD BR2).
 
 ## 8. Vé QR, check-in, hoàn/đổi vé — SP-05 (Planned, task 5.2–6.2)
 
@@ -159,8 +171,8 @@ Mọi lỗi có dạng:
 | | `POST /cinemas`, `PATCH/DELETE /cinemas/{id}`, `POST /cinemas/{id}/auditoriums`, `PATCH/DELETE /auditoriums/{id}`, `PUT /auditoriums/{id}/seats` (template sơ đồ ghế) | `catalog.manage` | Implemented (2.2) |
 | Movies | `GET /movies?q&genre_id&age_rating&status&sort`, `GET /movies/{id}`, `GET /genres` | public | Implemented (2.1) |
 | | `POST /movies`, `PATCH/DELETE /movies/{id}`, `POST /genres`, `PATCH/DELETE /genres/{id}` | `catalog.manage` | Implemented (2.1) |
-| Showtimes | `GET /showtimes?movie&cinema&date&format`, `GET /showtimes/{id}/seats` | public | Planned (3.1) |
-| | CRUD showtimes, price rules | `showtime.manage` | Planned (3.1–3.2) |
+| Showtimes | `GET /showtimes?movie_id&cinema_id&date&format&status&include_past`, `GET /showtimes/{id}`, `GET /showtimes/{id}/seats`, `GET /holidays` | public | Implemented (3.1–3.3) |
+| | `POST /showtimes`, `PATCH /showtimes/{id}`, `POST /showtimes/{id}/cancel`, `GET/POST /price-rules`, `GET /price-rules/quote`, `PATCH/DELETE /price-rules/{id}`, `POST /holidays`, `DELETE /holidays/{day}` | `showtime.manage` | Implemented (3.1–3.3) |
 | Booking | `POST /reservations` (giữ ghế), `POST /reservations/{id}/checkout`, `POST /reservations/{id}/cancel`, `POST /tickets/{id}/exchange` | khách / nhân viên | Planned (4.x, 5.3) |
 | Payment | `POST /payments/{provider}/ipn` | cổng thanh toán | Planned (5.1) |
 | Staff | `POST /pos/sales`, `POST /checkin` | `pos.sell`, `ticket.checkin` | Planned (6.1–6.2) |
@@ -178,6 +190,6 @@ Mọi lỗi có dạng:
   | Mức | Nội dung | Chạy |
   |---|---|---|
   | Unit | micro ORM, JWT/bcrypt, bảng quyền, middleware (request id, envelope lỗi, rate limit với Redis giả) | `pytest tests/unit` |
-  | Integration | API qua `TestClient` với DB thật: auth, tài khoản, khoá lạc quan, audit, rạp, phòng, sơ đồ ghế, phim, thể loại | `pytest` (SQLite) và `TEST_DATABASE_URL=... pytest` (MySQL) |
+  | Integration | API qua `TestClient` với DB thật: auth, tài khoản, khoá lạc quan, audit, rạp, phòng, sơ đồ ghế, phim, thể loại, suất chiếu (trùng lịch, giá chốt), bảng giá, ngày lễ | `pytest` (SQLite) và `TEST_DATABASE_URL=... pytest` (MySQL) |
   | API end-to-end | Postman collection qua Nginx | `make api-test` |
   | Tải | k6: 200 VU giữ ghế cùng suất | task 8.2 |
