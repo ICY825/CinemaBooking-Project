@@ -50,6 +50,16 @@ Import `postman/CinemaBooking.postman_collection.json` (biến `baseUrl` mặc �
 npx -y newman@6 run postman/CinemaBooking.postman_collection.json --env-var baseUrl=http://localhost:8000
 ```
 
+Xem kết quả dạng trang web (từng request, mã HTTP, kiểm tra đạt/trượt, body gửi/nhận; token được che):
+
+```bash
+npx -y newman@6 run postman/CinemaBooking.postman_collection.json --env-var baseUrl=http://localhost:8000 \
+  -r cli,json --reporter-json-export postman/reports/ket-qua.json
+python src/backend/scripts/newman_report.py postman/reports/ket-qua.json postman/reports/bao-cao-api.html
+```
+
+Newman không ghi vào tab History/Runs của ứng dụng Postman; muốn có lịch sử trong ứng dụng thì chạy bằng nút **Run** trên collection.
+
 Chạy qua Nginx của Docker (có rate limit thật) thì dùng `make api-test`: lệnh này giãn 600 ms giữa các request để cả collection không tự chạm giới hạn 120 request/phút.
 
 ## Test

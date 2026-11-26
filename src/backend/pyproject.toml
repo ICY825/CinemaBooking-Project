@@ -31,6 +31,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S106", "S608"]  # assert, secret giả, SQL dựng từ hằng trong test
 "scripts/*" = ["S105", "S106", "S608"]    # mật khẩu demo; tên bảng lấy từ metadata
+"scripts/newman_report.py" = ["E501"]     # template HTML/CSS của báo cáo
 "migrations/*" = ["E501"]
 # Repository SQL tay (ADR-003): f-string chỉ chèn hằng số và cột trong allowlist, mọi giá trị
 # người dùng đi qua tham số bind `:ten` của `text()`.
