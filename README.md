@@ -44,7 +44,7 @@ uvicorn app.main:app --reload   # http://localhost:8000/docs
 
 ## Test API bằng Postman
 
-Import `postman/CinemaBooking.postman_collection.json` (biến `baseUrl` mặc định `http://localhost:8000`), rồi bấm **Run** cả collection. Thư mục `7. Kết thúc phiên` đổi mật khẩu rồi đăng xuất, nên luôn để chạy cuối. Chạy bằng dòng lệnh:
+Import `postman/CinemaBooking.postman_collection.json` (biến `baseUrl` mặc định `http://localhost:8000`), rồi bấm **Run** cả collection. Thư mục `8. Kết thúc phiên` đổi mật khẩu rồi đăng xuất, nên luôn để chạy cuối. Chạy bằng dòng lệnh:
 
 ```bash
 npx -y newman@6 run postman/CinemaBooking.postman_collection.json --env-var baseUrl=http://localhost:8000
@@ -129,3 +129,4 @@ Sơ đồ viết bằng Mermaid: xem được trên GitHub/GitLab, hoặc trong 
 | 2.2 | API rạp, phòng chiếu, template sơ đồ ghế | Xong (backend), 55 test, Postman |
 | 2.4 | Seed dữ liệu lớn: `python scripts/seed.py --large` (> 6.000 bản ghi + ~36.000 ghế theo suất) | Xong |
 | 3.1–3.3 | API suất chiếu (chặn trùng phòng + thời gian dọn), bảng giá, ngày lễ, giá chốt từng ghế | Xong (backend), 70 test, Postman 88 request |
+| 4.1–4.4 | Giữ ghế 10 phút chống đặt trùng, combo, voucher, WebSocket trạng thái ghế, test 50 luồng trên MySQL | Xong (backend) → **M1**, 86 test, Postman 122 request |

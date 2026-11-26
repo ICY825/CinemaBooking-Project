@@ -1,6 +1,6 @@
 # ERD — Cinema Booking
 
-Sơ đồ khớp với model trong `src/backend/app/modules/*/models.py` và migration trong `src/backend/migrations/versions/` (0001 schema ban đầu, 0002 thêm `audit_logs.request_id`, 0003 thêm `row_version` cho `movies`, `cinemas`, `auditoriums`). CI chạy `alembic check` để bảo đảm model và migration không lệch nhau.
+Sơ đồ khớp với model trong `src/backend/app/modules/*/models.py` và migration trong `src/backend/migrations/versions/` (0001 schema ban đầu, 0002 thêm `audit_logs.request_id`, 0003 thêm `row_version` cho `movies`, `cinemas`, `auditoriums`, 0004 thêm `combos`, `vouchers`, `reservation_combos`, `reservations.voucher_id`). CI chạy `alembic check` để bảo đảm model và migration không lệch nhau.
 Các cột `created_at`, `updated_at` có ở hầu hết bảng nên được lược bớt khỏi sơ đồ.
 
 ```mermaid
@@ -21,6 +21,9 @@ erDiagram
   reservations ||--o| invoices : ""
   reservations ||--o{ payments : ""
   users |o--o{ audit_logs : "thực hiện"
+  reservations ||--o{ reservation_combos : "kèm"
+  combos ||--o{ reservation_combos : ""
+  vouchers |o--o{ reservations : "áp dụng"
 
   users {
     int id PK
@@ -114,7 +117,38 @@ erDiagram
     string channel "online|counter"
     string status "pending|confirmed|cancelled|expired|refunded"
     datetime expires_at
+    decimal subtotal
+    decimal discount
     decimal total
+    int voucher_id FK
+    int row_version
+  }
+  reservation_combos {
+    int id PK
+    int reservation_id FK "UK(reservation_id,combo_id)"
+    int combo_id FK
+    int quantity
+    decimal unit_price "giá chốt"
+  }
+  combos {
+    int id PK
+    string name UK
+    decimal price
+    bool is_active
+    int row_version
+  }
+  vouchers {
+    int id PK
+    string code UK "chữ hoa"
+    string discount_type "percent|amount"
+    decimal discount_value
+    decimal max_discount
+    decimal min_subtotal
+    datetime valid_from
+    datetime valid_to
+    int usage_limit
+    int used_count
+    bool is_active
     int row_version
   }
   tickets {
@@ -169,6 +203,9 @@ erDiagram
 - **`audit_logs`** chỉ ghi thêm; `entity_type/entity_id` là tham chiếu đa hình nên không phải FK. `request_id` nối bản ghi với dòng log của request tạo ra nó.
 - **Enum lưu dạng VARCHAR** để thêm giá trị mới mà không cần `ALTER TYPE`, và chạy được trên cả SQLite lẫn MySQL.
 
+- **`vouchers.used_count`** tăng ngay lúc giữ ghế bằng UPDATE có điều kiện `used_count < usage_limit`, nên nhiều đơn áp cùng lúc không vượt giới hạn; giảm lại khi đơn huỷ/hết hạn.
+- **Combo chốt giá** vào `reservation_combos.unit_price`; combo ngừng bán bằng `is_active = false`, không xoá.
+
 ## Module sở hữu bảng
 
 Mỗi bảng có đúng một module được viết SQL lên nó (ARCHITECTURE mục 5.3). Module khác cần dữ liệu thì gọi service của module sở hữu.
@@ -180,6 +217,8 @@ Mỗi bảng có đúng một module được viết SQL lên nó (ARCHITECTURE 
 | `cinemas` | `cinemas`, `auditoriums`, `seats` |
 | `movies` | `movies`, `genres`, `movie_genres` |
 | `showtimes` | `showtimes`, `showtime_seats`, `price_rules`, `holidays` |
-| `bookings` | `reservations`, `tickets` |
+| `bookings` | `reservations`, `reservation_combos`, `tickets` |
+| `concessions` | `combos` |
+| `promotions` | `vouchers` |
 | `payments` | `payments` |
 | `invoices` | `invoices` |

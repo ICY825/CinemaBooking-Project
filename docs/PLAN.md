@@ -209,7 +209,7 @@ Vượt ngưỡng thì trả `429` kèm header `Retry-After`.
 | 8 | 09–11/11 | 8.1–8.3 | Rà soát bảo mật, load test k6, E2E |
 | 9 | 12–20/11 | 9.1–9.3 | CI/CD, deploy demo, tài liệu + Postman, video demo → **M3** |
 
-**Trạng thái hiện tại (25/11):** tuần 1 đã xong (1.1–1.5); task 2.1, 2.2, 2.4, 3.1–3.3 xong phần backend (xem mục 10). Từ 25/11 chỉ làm backend, kiểm thử API bằng pytest + Postman (không làm thêm frontend). Xem `README.md` để chạy, `docs/` cho tài liệu.
+**Trạng thái hiện tại (25/11):** tuần 1 đã xong (1.1–1.5); task 2.1, 2.2, 2.4, 3.1–3.3, 4.1–4.4 xong phần backend (xem mục 10); đạt mốc M1 phía backend. Từ 25/11 chỉ làm backend, kiểm thử API bằng pytest + Postman (không làm thêm frontend). Xem `README.md` để chạy, `docs/` cho tài liệu.
 
 ---
 
@@ -292,3 +292,17 @@ Phạm vi từ ngày này: **chỉ backend**, kiểm thử API bằng pytest và
 **Kiểm chứng:** 70/70 test (thêm 6 unit test định giá, 9 integration test suất chiếu) pass trên SQLite và MySQL 8.0.45; ruff, mypy sạch; Postman 88 request / 239 assertion pass bằng Newman với API chạy trên MySQL, chạy lặp lại 2 lần.
 
 **Còn treo:** hoàn tiền tự động khi huỷ suất đã bán vé (PRD F4.5) chờ task 5.3; Celery job nhả ghế hết hạn (task 3.4); thử nghiệm PDF/QR (3.5).
+
+### Task 4.1–4.4 (backend) — 26/11/2026 → M1
+
+**4.2 — giữ ghế:** `POST /reservations` giữ ghế 10 phút bằng UPDATE có điều kiện trên `showtime_seats` (SPEC mục 6), nguyên tử (thiếu một ghế là rollback cả đơn), `409 SEAT_TAKEN` kèm ghế bị chiếm; deadlock/lock timeout của InnoDB cũng trả 409. Tối đa 8 ghế/đơn, tối đa 2 đơn `pending` mỗi khách (`409 RESERVATION_LIMIT`, kiểm trong DB nên không phụ thuộc Redis), rate limit 20 lần/phút/IP. `GET /reservations`, `GET /reservations/{id}` (chủ đơn, admin, nhân viên đúng rạp), `POST /reservations/{id}/cancel`. Job nền trong tiến trình API (lifespan, mỗi 30 giây) chuyển đơn quá hạn sang `expired` và nhả ghế; đơn quá hạn cũng được đóng ngay khi có người xem.
+
+**4.3 — combo, voucher:** module mới `concessions` (`combos`) và `promotions` (`vouchers`), migration `0004` (thêm `reservation_combos`, `reservations.voucher_id`). Voucher `percent` (có trần) / `amount`, thời hạn, giá trị đơn tối thiểu, số lượt (giữ lượt bằng UPDATE có điều kiện, trả lại khi huỷ/hết hạn), mã lỗi `422 VOUCHER_INVALID` với `details.reason`. `POST /vouchers/check` cho khách xem trước. Quyền mới `promotion.manage` (admin).
+
+**4.1 — realtime:** `WS /api/v1/ws/showtimes/{id}` gửi ảnh chụp trạng thái ghế rồi đẩy sự kiện giữ/nhả sau khi commit; hub trong tiến trình (`showtimes/realtime.py`). Nginx thêm `location /api/v1/ws/` chuyển tiếp header `Upgrade`. Đã thử trên server thật bằng client `websockets`.
+
+**4.4 — test đồng thời:** `tests/integration/test_concurrency.py` (chỉ chạy trên MySQL): 50 luồng cùng giữ một ghế → đúng 1 thắng, 49 `SEAT_TAKEN`; 30 luồng giữ cặp ghế chồng lấn → không ghế nào thuộc hai đơn, mọi đơn thắng giữ đủ ghế. Chạy lặp 5 lần đều pass.
+
+**Kiểm chứng:** pytest 84 pass + 2 skip trên SQLite, 86/86 pass trên MySQL 8.0.45; coverage 94%; ruff, mypy sạch; Postman 122 request / 337 assertion pass bằng Newman, chạy lặp 2 lần (thư mục đặt vé tự huỷ đơn còn treo của lần trước). CI trên GitHub (gồm smoke Docker Compose với MySQL) pass cho các commit trước.
+
+**Còn treo:** thanh toán và xác nhận đơn (5.1: `checkout`, IPN, chuyển ghế `sold`), vé QR + PDF + hoá đơn (5.2), hoàn/đổi vé (5.3); Celery thay job nền (3.4); k6 load test (8.2).

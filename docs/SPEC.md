@@ -60,10 +60,12 @@ Mọi lỗi có dạng:
 | 409 | `DUPLICATE_RESOURCE` | trùng khoá duy nhất; `details.field` cho biết trường (ví dụ `email`) |
 | 409 | `INVALID_STATE` | thao tác không hợp lệ với trạng thái hiện tại |
 | 409 | `SHOWTIME_CONFLICT` | suất chiếu trùng phòng (tính cả thời gian dọn phòng); `details.conflicting_showtime_ids` |
-| 409 | `SEAT_TAKEN` | *(Planned)* có ghế đã bị giữ/bán; `details.seat_ids` |
+| 409 | `SEAT_TAKEN` | có ghế đã bị giữ/bán (kể cả khi thua tranh khoá dòng); `details.seat_ids` |
+| 409 | `RESERVATION_LIMIT` | khách đang giữ ghế ở đủ `MAX_PENDING_RESERVATIONS_PER_USER` (2) đơn chưa thanh toán; `details.max_pending` |
 | 422 | `VALIDATION_ERROR` | body/query sai; `details` là danh sách `{location, message, type, context?}`, không bao giờ chứa giá trị đã gửi |
 | 422 | `CINEMA_REQUIRED` | tạo/sửa nhân viên không có rạp |
 | 422 | `RESET_TOKEN_INVALID` | liên kết đặt lại mật khẩu sai, hết hạn hoặc đã dùng |
+| 422 | `VOUCHER_INVALID` | mã giảm giá không dùng được; `details.reason` = `not_found` \| `inactive` \| `not_started` \| `expired` \| `min_subtotal` (kèm `min_subtotal`) \| `exhausted` |
 | 429 | `RATE_LIMITED` | vượt giới hạn; header `Retry-After` (giây) |
 | 500 | `INTERNAL_SERVER_ERROR` | lỗi không lường trước; chi tiết chỉ nằm trong log theo `request_id` |
 | 503 | `DEPENDENCY_UNAVAILABLE` | Redis không phản hồi ở route nhạy cảm (đăng nhập, quên mật khẩu) |
@@ -90,7 +92,7 @@ Mọi lỗi có dạng:
 - Mỗi thao tác ghi của admin/nhân viên và mỗi lần đổi/đặt lại mật khẩu ghi một dòng `audit_logs` **trong cùng transaction**: `actor_id`, `action` (`user.create`, `user.update`, `user.change_password`, `user.reset_password`...), `entity_type/entity_id`, `before/after` (đã bỏ `password_hash`, `token_version`), `ip`, `request_id`.
 - `GET /audit-logs` (admin): lọc `actor_id`, `action`, `entity_type`, `entity_id`; mới nhất trước.
 
-## 6. Giữ ghế và chống đặt trùng — SP-03 (Planned, task 4.2)
+## 6. Giữ ghế và chống đặt trùng — SP-03 (Implemented, task 4.1–4.4)
 
 - Khi tạo suất chiếu, hệ thống sinh sẵn `showtime_seats` (mỗi ghế một dòng) và chốt giá vào cột `price`.
 - **Giữ ghế là một câu UPDATE có điều kiện, chạy trong một transaction:**
@@ -101,11 +103,18 @@ Mọi lỗi có dạng:
      AND (status='available' OR (status='held' AND held_until < :now));
   ```
   Nếu số dòng bị ảnh hưởng nhỏ hơn số ghế yêu cầu thì rollback toàn bộ và trả `409 SEAT_TAKEN`. InnoDB (MySQL) khoá theo dòng nên hai request tranh cùng một ghế thì chỉ một request thắng. `:now` và `:hold_until` (= now + `SEAT_HOLD_MINUTES`) tính ở Python theo UTC để câu SQL chạy giống nhau trên MySQL và SQLite. Câu UPDATE luôn đổi `status`, nên số dòng MySQL trả về (số dòng thực sự thay đổi) đúng bằng số ghế giữ được.
+- Ghế không thuộc suất → `422`. Deadlock hoặc hết thời gian chờ khoá của InnoDB cũng coi là thua tranh ghế → `409 SEAT_TAKEN`. Ghế được sắp theo id trước khi giữ để các request khoá dòng cùng thứ tự (ít deadlock).
+- **Tạo đơn** (`POST /reservations`) là một transaction: suất còn bán → khách chưa giữ ghế ở quá `MAX_PENDING_RESERVATIONS_PER_USER` (2) đơn `pending` còn hạn (`409 RESERVATION_LIMIT`) → ghi đơn `pending`, `expires_at = now + SEAT_HOLD_MINUTES` → giữ ghế → combo theo giá hiện hành (chốt vào `reservation_combos.unit_price`) → voucher (giữ một lượt bằng `UPDATE vouchers SET used_count = used_count + 1 WHERE ... used_count < usage_limit`) → chốt `subtotal`, `discount`, `total` → commit. Bất kỳ bước nào lỗi thì rollback, ghế không bị giữ.
+- **Voucher:** `percent` = tạm tính × % (trần `max_discount`), `amount` = số tiền; không vượt tạm tính, làm tròn xuống đến đồng. Kiểm `is_active`, `[valid_from, valid_to)`, `min_subtotal`, số lượt. Lượt dùng được trả lại khi đơn bị huỷ/hết hạn.
+- **Huỷ** (`POST /reservations/{id}/cancel`, chủ đơn hoặc admin, chỉ đơn `pending`) và **hết hạn** dùng chung một bước: đổi trạng thái có điều kiện `WHERE status = 'pending'` (khách huỷ và job hết hạn tranh nhau thì chỉ một bên thắng), nhả ghế đơn còn giữ (ghế đã bị đơn khác lấy sau khi hết hạn thì không đụng), trả lượt voucher.
+- **Xem đơn:** chủ đơn, admin, nhân viên của rạp chiếu suất đó (PRD BR5); người khác nhận `404`. Đơn quá hạn mà job chưa xử lý được đóng ngay khi xem.
+- **Realtime** (`WS /api/v1/ws/showtimes/{id}`): gửi ảnh chụp `{"type": "snapshot", "seats": [{seat_id, status}]}` rồi mỗi lần giữ/nhả ghế gửi `{"type": "seats", "status", "seat_ids"}`, chỉ sau khi commit. Hub chạy trong tiến trình API (`app/modules/showtimes/realtime.py`); nhiều tiến trình thì thay bằng Redis pub/sub.
+- **Rate limit:** `POST /reservations` 20 lần/phút/IP (Redis), cộng giới hạn số đơn đang giữ theo người dùng nằm trong DB.
 - Database là nơi quyết định cuối cùng. Redis chỉ làm các việc phụ: (a) có thể thêm `SET NX` để từ chối sớm khi quá tải, (b) pub/sub đẩy trạng thái ghế lên WebSocket, (c) rate limit. Vì vậy Redis có sập thì vẫn không bán trùng ghế.
 - Khi thanh toán xong: `UPDATE ... SET status='sold' WHERE reservation_id=:rid AND held_until >= now()`. Nếu lúc đó ghế đã hết hạn giữ, đơn chuyển sang trạng thái hoàn tiền tự động.
-- Celery beat chạy mỗi 30 giây: nhả các ghế `held` đã quá hạn và chuyển đơn sang `expired`. Job này có chạy chậm cũng không sao, vì câu UPDATE ở trên đã coi ghế hết hạn là ghế trống.
+- Job nền chạy mỗi `EXPIRE_JOB_INTERVAL_SECONDS` (30 giây) trong tiến trình API (tạm thay Celery beat, task 3.4): chuyển đơn quá hạn sang `expired` và nhả ghế. Job này có chạy chậm cũng không sao, vì câu UPDATE ở trên đã coi ghế hết hạn là ghế trống.
 - Tối đa 8 ghế mỗi đơn (PRD F5.2). Không bán cho suất đã bắt đầu hoặc đã huỷ (PRD BR4).
-- Test 4.4: 50 luồng cùng giữ một ghế thì đúng 1 luồng thành công, 49 luồng nhận 409. Chạy trên MySQL thật, không chạy trên SQLite.
+- Test 4.4 (`tests/integration/test_concurrency.py`, chỉ chạy khi có `TEST_DATABASE_URL`): 50 luồng, mỗi luồng một kết nối, cùng giữ một ghế → đúng 1 thành công, 49 nhận `SEAT_TAKEN`, không để lại đơn rác; 30 luồng giữ các cặp ghế chồng lấn → mọi đơn thành công giữ đủ 2 ghế, không ghế nào thuộc hai đơn. Đã chạy lặp 5 lần trên MySQL 8.0.45 đều pass.
 
 ## 7. Suất chiếu và định giá — SP-04 (Implemented, task 3.1–3.3)
 
@@ -173,11 +182,16 @@ Mọi lỗi có dạng:
 | | `POST /movies`, `PATCH/DELETE /movies/{id}`, `POST /genres`, `PATCH/DELETE /genres/{id}` | `catalog.manage` | Implemented (2.1) |
 | Showtimes | `GET /showtimes?movie_id&cinema_id&date&format&status&include_past`, `GET /showtimes/{id}`, `GET /showtimes/{id}/seats`, `GET /holidays` | public | Implemented (3.1–3.3) |
 | | `POST /showtimes`, `PATCH /showtimes/{id}`, `POST /showtimes/{id}/cancel`, `GET/POST /price-rules`, `GET /price-rules/quote`, `PATCH/DELETE /price-rules/{id}`, `POST /holidays`, `DELETE /holidays/{day}` | `showtime.manage` | Implemented (3.1–3.3) |
-| Booking | `POST /reservations` (giữ ghế), `POST /reservations/{id}/checkout`, `POST /reservations/{id}/cancel`, `POST /tickets/{id}/exchange` | khách / nhân viên | Planned (4.x, 5.3) |
+| Booking | `POST /reservations` (giữ ghế + combo + voucher), `GET /reservations` (của tôi), `GET /reservations/{id}`, `POST /reservations/{id}/cancel` | đã đăng nhập | Implemented (4.1–4.3) |
+| | `POST /reservations/{id}/checkout`, `POST /tickets/{id}/exchange` | khách / nhân viên | Planned (5.1, 5.3) |
+| Combo | `GET /combos` | public | Implemented (4.3) |
+| | `GET /combos/all`, `POST /combos`, `PATCH /combos/{id}` | `catalog.manage` | Implemented (4.3) |
+| Voucher | `POST /vouchers/check` (xem trước mức giảm) | đã đăng nhập | Implemented (4.3) |
+| | `GET/POST /vouchers`, `PATCH /vouchers/{id}` | `promotion.manage` | Implemented (4.3) |
 | Payment | `POST /payments/{provider}/ipn` | cổng thanh toán | Planned (5.1) |
 | Staff | `POST /pos/sales`, `POST /checkin` | `pos.sell`, `ticket.checkin` | Planned (6.1–6.2) |
 | Reports | `GET /reports/revenue?group_by=movie\|showtime\|cinema`, `/reports/occupancy`, `.pdf/.csv` | `report.read` | Planned (7.1) |
-| Realtime | `WS /ws/showtimes/{id}` | public | Planned (4.1) |
+| Realtime | `WS /api/v1/ws/showtimes/{id}` | public | Implemented (4.1) |
 | Hệ thống | `GET /health` (liveness), `GET /ready` (DB + Redis) | public | Implemented |
 
 ## 12. Bảo mật, vận hành và kiểm thử — SP-08
@@ -190,6 +204,6 @@ Mọi lỗi có dạng:
   | Mức | Nội dung | Chạy |
   |---|---|---|
   | Unit | micro ORM, JWT/bcrypt, bảng quyền, middleware (request id, envelope lỗi, rate limit với Redis giả) | `pytest tests/unit` |
-  | Integration | API qua `TestClient` với DB thật: auth, tài khoản, khoá lạc quan, audit, rạp, phòng, sơ đồ ghế, phim, thể loại, suất chiếu (trùng lịch, giá chốt), bảng giá, ngày lễ | `pytest` (SQLite) và `TEST_DATABASE_URL=... pytest` (MySQL) |
+  | Integration | API qua `TestClient` với DB thật: auth, tài khoản, khoá lạc quan, audit, rạp, phòng, sơ đồ ghế, phim, thể loại, suất chiếu (trùng lịch, giá chốt), bảng giá, ngày lễ, giữ ghế, combo, voucher, WebSocket; test đồng thời 50 luồng (chỉ MySQL) | `pytest` (SQLite) và `TEST_DATABASE_URL=... pytest` (MySQL) |
   | API end-to-end | Postman collection qua Nginx | `make api-test` |
   | Tải | k6: 200 VU giữ ghế cùng suất | task 8.2 |
