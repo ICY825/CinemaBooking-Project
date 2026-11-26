@@ -209,7 +209,7 @@ Vượt ngưỡng thì trả `429` kèm header `Retry-After`.
 | 8 | 09–11/11 | 8.1–8.3 | Rà soát bảo mật, load test k6, E2E |
 | 9 | 12–20/11 | 9.1–9.3 | CI/CD, deploy demo, tài liệu + Postman, video demo → **M3** |
 
-**Trạng thái hiện tại (25/11):** tuần 1 đã xong (1.1–1.5); task 2.1, 2.2, 2.4, 3.1–3.3, 4.1–4.4 xong phần backend (xem mục 10); đạt mốc M1 phía backend. Từ 25/11 chỉ làm backend, kiểm thử API bằng pytest + Postman (không làm thêm frontend). Xem `README.md` để chạy, `docs/` cho tài liệu.
+**Trạng thái hiện tại (25/11):** tuần 1 đã xong (1.1–1.5); task 2.1, 2.2, 2.4, 3.1–3.3, 4.1–4.4, 5.1 xong phần backend (xem mục 10); đạt mốc M1 phía backend. Từ 25/11 chỉ làm backend, kiểm thử API bằng pytest + Postman (không làm thêm frontend). Xem `README.md` để chạy, `docs/` cho tài liệu.
 
 ---
 
@@ -306,3 +306,13 @@ Phạm vi từ ngày này: **chỉ backend**, kiểm thử API bằng pytest và
 **Kiểm chứng:** pytest 84 pass + 2 skip trên SQLite, 86/86 pass trên MySQL 8.0.45; coverage 94%; ruff, mypy sạch; Postman 122 request / 337 assertion pass bằng Newman, chạy lặp 2 lần (thư mục đặt vé tự huỷ đơn còn treo của lần trước). CI trên GitHub (gồm smoke Docker Compose với MySQL) pass cho các commit trước.
 
 **Còn treo:** thanh toán và xác nhận đơn (5.1: `checkout`, IPN, chuyển ghế `sold`), vé QR + PDF + hoá đơn (5.2), hoàn/đổi vé (5.3); Celery thay job nền (3.4); k6 load test (8.2).
+
+### Kiểm tra tổng thể + task 5.1 (backend) — 26/11/2026
+
+**Kiểm tra tổng thể trước khi làm tiếp:** dựng lại DB dev từ con số 0 trên MySQL (`alembic downgrade base` → `upgrade head` → `alembic check` → `seed.py --large`), lint/mypy/test trên SQLite và MySQL, CI GitHub (gồm smoke Docker Compose với MySQL) pass. Sửa: rate limit giữ ghế đúng PRD NFR3 (10 lần/phút theo người dùng, khoá theo `sub` của access token); seed thêm combo và voucher mẫu; `make api-test` giãn 600 ms vì Nginx có rate limit thật.
+
+**Task 5.1 — thanh toán:** module `payments` + adapter `app/integrations/payments/{mock,vnpay}.py`. Checkout có `Idempotency-Key`, IPN có chữ ký (mock HMAC-SHA256, VNPay HMAC-SHA512 theo API 2.1.0), xử lý kết quả đúng một lần bằng UPDATE có điều kiện; thành công → đơn `confirmed`, ghế `sold`, sinh vé; tiền về khi đơn không còn giữ ghế → hoàn tiền tự động (PRD BR3); đơn 0đ xác nhận ngay. Mã lỗi mới `PAYMENT_PROVIDER_UNAVAILABLE`, `PAYMENT_SIGNATURE_INVALID`, `PAYMENT_AMOUNT_MISMATCH`.
+
+**Kiểm chứng:** pytest 99 pass + 3 skip trên SQLite, 102/102 trên MySQL 8.0.45 (thêm test 10 luồng gửi cùng IPN → đúng 1 lần xác nhận; chạy lặp 3 lần), coverage 94%; Postman 150 request / 416 assertion pass bằng Newman (IPN mock ký bằng CryptoJS trong Postman), chạy lặp 2 lần.
+
+**Còn treo:** VNPay sandbox mới kiểm bằng chữ ký tự sinh trong test, cần `VNPAY_TMN_CODE`/`VNPAY_HASH_SECRET` thật để thử với cổng; vé QR có chữ ký + PDF + hoá đơn + email (5.2); hoàn/đổi vé (5.3); đối soát (5.4).

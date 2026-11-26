@@ -61,6 +61,9 @@ Mọi lỗi có dạng:
 | 409 | `INVALID_STATE` | thao tác không hợp lệ với trạng thái hiện tại |
 | 409 | `SHOWTIME_CONFLICT` | suất chiếu trùng phòng (tính cả thời gian dọn phòng); `details.conflicting_showtime_ids` |
 | 409 | `SEAT_TAKEN` | có ghế đã bị giữ/bán (kể cả khi thua tranh khoá dòng); `details.seat_ids` |
+| 409 | `PAYMENT_PROVIDER_UNAVAILABLE` | cổng chưa cấu hình hoặc bị tắt ở môi trường hiện tại; `details.provider` |
+| 400 | `PAYMENT_SIGNATURE_INVALID` | chữ ký kết quả thanh toán sai |
+| 400 | `PAYMENT_AMOUNT_MISMATCH` | số tiền cổng báo không khớp giao dịch |
 | 409 | `RESERVATION_LIMIT` | khách đang giữ ghế ở đủ `MAX_PENDING_RESERVATIONS_PER_USER` (2) đơn chưa thanh toán; `details.max_pending` |
 | 422 | `VALIDATION_ERROR` | body/query sai; `details` là danh sách `{location, message, type, context?}`, không bao giờ chứa giá trị đã gửi |
 | 422 | `CINEMA_REQUIRED` | tạo/sửa nhân viên không có rạp |
@@ -152,12 +155,17 @@ Mọi lỗi có dạng:
 
   Đổi vé gồm 3 bước trong một transaction: giữ ghế ở suất mới, huỷ vé cũ, rồi thu thêm tiền chênh lệch (nếu vé mới rẻ hơn thì không hoàn phần chênh lệch).
 
-## 9. Thanh toán — SP-06 (Planned, task 5.1)
+## 9. Thanh toán — SP-06 (Implemented, task 5.1)
 
-- Dùng VNPay sandbox, cộng thêm provider `mock` để demo mà không cần mạng.
-- Luồng trạng thái: `pending → succeeded | failed`, sau đó có thể `→ refunded`.
-- Webhook/IPN phải kiểm tra checksum và xử lý idempotent theo `provider_txn_id`: nhận trùng webhook không làm đổi kết quả. Mỗi lần tạo giao dịch có `idempotency_key` duy nhất.
-- Việc gửi email và tạo PDF được ghi vào outbox, rồi worker xử lý.
+- **Provider:** `mock` (dev/demo, tắt hẳn khi `ENVIRONMENT=production`) và `vnpay` (VNPay sandbox API 2.1.0, bật khi có `VNPAY_TMN_CODE`, `VNPAY_HASH_SECRET`; thiếu thì `409 PAYMENT_PROVIDER_UNAVAILABLE`). Adapter thuần logic ở `app/integrations/payments/`.
+- **Checkout** `POST /reservations/{id}/checkout {provider}`: chỉ chủ đơn, đơn `pending` còn hạn, suất còn bán. Tạo giao dịch `pending` với `amount = reservations.total`, `idempotency_key` (header `Idempotency-Key` hoặc sinh mới, dùng làm `vnp_TxnRef`) rồi trả `payment_url`. Gửi lại cùng `Idempotency-Key` trả đúng giao dịch cũ; key đã dùng cho đơn khác → `409`. Đơn 0đ (voucher trả hết) xác nhận ngay, không qua cổng.
+- **Chữ ký:** VNPay `HMAC-SHA512` trên các tham số `vnp_*` sắp theo tên (urlencode, dấu cách thành `+`), `vnp_Amount` = VND × 100, giờ GMT+7. Mock `HMAC-SHA256(PAYMENT_MOCK_SECRET, "txn_ref|transaction_id|amount|status")`. Sai chữ ký → `400 PAYMENT_SIGNATURE_INVALID` (VNPay: `RspCode 97`); sai số tiền → `400 PAYMENT_AMOUNT_MISMATCH` (VNPay: `04`).
+- **Xử lý kết quả (đúng một lần):** mọi bước đổi trạng thái là UPDATE có điều kiện `WHERE status = 'pending'`, nên IPN gửi lặp/đồng thời chỉ có tác dụng một lần (lần sau trả `duplicate`, VNPay `RspCode 02`; test 10 luồng gửi cùng IPN trên MySQL).
+  - thất bại → giao dịch `failed`, đơn vẫn `pending` giữ ghế tới hết hạn, khách checkout lại được;
+  - thành công, đơn còn `pending` và chưa quá `expires_at` → giao dịch `succeeded`, đơn `confirmed`, ghế `held → sold` (UPDATE có điều kiện `held_until >= now`), mỗi ghế một vé với `code` ngẫu nhiên (`secrets.token_urlsafe(32)`, chữ ký QR ở task 5.2);
+  - thành công nhưng đơn đã hết hạn/huỷ hoặc ghế không còn giữ đủ (PRD BR3) → rollback, giao dịch `refunded`, đơn `refunded`, nhả ghế còn giữ, trả lượt voucher. Khách trả hai lần cho một đơn: giao dịch sau `refunded`, đơn giữ `confirmed`. Gọi API hoàn tiền của cổng là việc đối soát (task 5.4); hệ thống chỉ đánh dấu.
+- **Endpoint cổng gọi:** `GET /payments/vnpay/ipn` (trả `{"RspCode","Message"}` đúng định dạng VNPay), `GET /payments/vnpay/return` (chỉ đọc trạng thái sau khi kiểm chữ ký), `POST /payments/mock/ipn`; `POST /payments/mock/{id}/simulate?result=success|failed` là "trang cổng giả" (server tự ký rồi gọi IPN).
+- Gửi email vé và tạo PDF sẽ ghi vào outbox để worker xử lý (task 5.2, 3.4).
 
 ## 10. Báo cáo — SP-07 (Planned, task 7.1)
 
@@ -183,12 +191,13 @@ Mọi lỗi có dạng:
 | Showtimes | `GET /showtimes?movie_id&cinema_id&date&format&status&include_past`, `GET /showtimes/{id}`, `GET /showtimes/{id}/seats`, `GET /holidays` | public | Implemented (3.1–3.3) |
 | | `POST /showtimes`, `PATCH /showtimes/{id}`, `POST /showtimes/{id}/cancel`, `GET/POST /price-rules`, `GET /price-rules/quote`, `PATCH/DELETE /price-rules/{id}`, `POST /holidays`, `DELETE /holidays/{day}` | `showtime.manage` | Implemented (3.1–3.3) |
 | Booking | `POST /reservations` (giữ ghế + combo + voucher), `GET /reservations` (của tôi), `GET /reservations/{id}`, `POST /reservations/{id}/cancel` | đã đăng nhập | Implemented (4.1–4.3) |
-| | `POST /reservations/{id}/checkout`, `POST /tickets/{id}/exchange` | khách / nhân viên | Planned (5.1, 5.3) |
+| | `POST /reservations/{id}/checkout` (header `Idempotency-Key`), `GET /reservations/{id}/payments`, `GET /payments/{id}` | chủ đơn (xem: cả admin, nhân viên đúng rạp) | Implemented (5.1) |
+| | `POST /tickets/{id}/exchange` | khách / nhân viên | Planned (5.3) |
 | Combo | `GET /combos` | public | Implemented (4.3) |
 | | `GET /combos/all`, `POST /combos`, `PATCH /combos/{id}` | `catalog.manage` | Implemented (4.3) |
 | Voucher | `POST /vouchers/check` (xem trước mức giảm) | đã đăng nhập | Implemented (4.3) |
 | | `GET/POST /vouchers`, `PATCH /vouchers/{id}` | `promotion.manage` | Implemented (4.3) |
-| Payment | `POST /payments/{provider}/ipn` | cổng thanh toán | Planned (5.1) |
+| Payment | `GET /payments/vnpay/ipn`, `GET /payments/vnpay/return`, `POST /payments/mock/ipn`, `POST /payments/mock/{id}/simulate` | cổng thanh toán (chữ ký) | Implemented (5.1) |
 | Staff | `POST /pos/sales`, `POST /checkin` | `pos.sell`, `ticket.checkin` | Planned (6.1–6.2) |
 | Reports | `GET /reports/revenue?group_by=movie\|showtime\|cinema`, `/reports/occupancy`, `.pdf/.csv` | `report.read` | Planned (7.1) |
 | Realtime | `WS /api/v1/ws/showtimes/{id}` | public | Implemented (4.1) |
@@ -204,6 +213,6 @@ Mọi lỗi có dạng:
   | Mức | Nội dung | Chạy |
   |---|---|---|
   | Unit | micro ORM, JWT/bcrypt, bảng quyền, middleware (request id, envelope lỗi, rate limit với Redis giả) | `pytest tests/unit` |
-  | Integration | API qua `TestClient` với DB thật: auth, tài khoản, khoá lạc quan, audit, rạp, phòng, sơ đồ ghế, phim, thể loại, suất chiếu (trùng lịch, giá chốt), bảng giá, ngày lễ, giữ ghế, combo, voucher, WebSocket; test đồng thời 50 luồng (chỉ MySQL) | `pytest` (SQLite) và `TEST_DATABASE_URL=... pytest` (MySQL) |
+  | Integration | API qua `TestClient` với DB thật: auth, tài khoản, khoá lạc quan, audit, rạp, phòng, sơ đồ ghế, phim, thể loại, suất chiếu (trùng lịch, giá chốt), bảng giá, ngày lễ, giữ ghế, combo, voucher, WebSocket, thanh toán mock/VNPay (IPN, hoàn tiền tự động); test đồng thời 50 luồng giữ ghế và 10 luồng gửi lặp IPN (chỉ MySQL) | `pytest` (SQLite) và `TEST_DATABASE_URL=... pytest` (MySQL) |
   | API end-to-end | Postman collection qua Nginx | `make api-test` |
   | Tải | k6: 200 VU giữ ghế cùng suất | task 8.2 |
